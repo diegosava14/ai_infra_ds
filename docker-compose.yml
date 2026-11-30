@@ -1,0 +1,10 @@
+services:
+  etl:
+    build: ./etl
+    image: tcgdex-etl
+    env_file:
+      - path: .env
+        required: false  # defaults live in etl/src/config.py; copy .env.example to .env to override
+    volumes:
+      - ./data:/data
+      
