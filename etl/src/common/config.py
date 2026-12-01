@@ -19,7 +19,6 @@ class Settings:
     # Extraction
     dex_range: str
     dex_ids: list[int]
-    exclude_pocket: bool
     workers: int
     request_delay: float
     page_size: int
@@ -38,7 +37,6 @@ class Settings:
         return cls(
             dex_range=dex_range,
             dex_ids=parse_dex_range(dex_range),
-            exclude_pocket=os.getenv("EXCLUDE_POCKET", "true").lower() == "true",
             workers=int(os.getenv("WORKERS", "4")),
             request_delay=float(os.getenv("REQUEST_DELAY", "0.1")),
             page_size=int(os.getenv("PAGE_SIZE", "50")),

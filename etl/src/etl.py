@@ -64,9 +64,9 @@ def main() -> int:
         if name == "bronze":
             log.info(
                 "bronze summary: %d Pokémon written, %d skipped, %d failed, "
-                "%d cards, %d Pocket cards excluded, %d HTTP requests, %d rows loaded",
+                "%d cards, %d HTTP requests, %d rows loaded",
                 result["pokemon_written"], result["pokemon_skipped"], result["pokemon_failed"],
-                result["cards_fetched"], result["pocket_cards_excluded"], result["http_requests"],
+                result["cards_fetched"], result["http_requests"],
                 result["rows_loaded"],
             )
             if result["pokemon_failed"]:

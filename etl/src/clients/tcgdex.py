@@ -49,10 +49,6 @@ class TCGdexClient:
         response.raise_for_status()
         return response.json()
 
-    def pocket_set_ids(self) -> set[str]:
-        """Ids of all TCG Pocket sets (series 'tcgp')."""
-        return {s["id"] for s in self.get("/series/tcgp").get("sets", [])}
-
     def list_card_ids(self, dex_id: int, page_size: int) -> tuple[list[str], int]:
         """All card ids for one Pokédex number, plus the number of pages it took.
 

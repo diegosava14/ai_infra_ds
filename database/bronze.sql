@@ -30,7 +30,6 @@ CREATE TABLE IF NOT EXISTS bronze.extraction_runs (
     pokemon_skipped        INTEGER      NOT NULL,
     pokemon_failed         INTEGER      NOT NULL,
     cards_fetched          INTEGER      NOT NULL,
-    pocket_cards_excluded  INTEGER      NOT NULL,
     http_requests          INTEGER      NOT NULL,
     manifest               JSONB        NOT NULL,     -- the whole manifest file, raw
     source_file            TEXT         NOT NULL,

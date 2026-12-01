@@ -28,7 +28,7 @@ TCGdex API  ──►  │  bronze: extract ──► data/bronze/<date>/*.json 
 
 - **API:** TCGdex, `https://api.tcgdex.net/v2/en`. Free, no API key needed.
 - **Scope:** every card of **Generation 4 Pokémon** (National Pokédex #387–493), configurable via `DEX_RANGE`.
-- **Excluded:** TCG Pocket cards (a digital game, so no market prices).
+- **No filtering in bronze:** every card the API returns is kept, including cards without prices (e.g. TCG Pocket, a digital game). Silver will decide which cards to use.
 - **Prices:** each card includes its **current** TCGPlayer (USD) and Cardmarket (EUR) prices. The API keeps no history, so the ETL is meant to run **once a day**. Each run is stored as a separate snapshot, and the history builds up from those.
 
 ## Requirements
@@ -84,7 +84,6 @@ Settings are environment variables with sensible defaults. To change them, copy
 | Variable | Default | Description |
 |---|---|---|
 | `DEX_RANGE` | `387-493` | Pokédex numbers to extract (`start-end` or a single number) |
-| `EXCLUDE_POCKET` | `true` | Skip TCG Pocket cards |
 | `WORKERS` | `4` | Card detail requests running in parallel |
 | `REQUEST_DELAY` | `0.1` | Pause after each request, in seconds |
 | `PAGE_SIZE` | `50` | Cards per page when listing a Pokémon's cards |
@@ -98,9 +97,8 @@ Settings are environment variables with sensible defaults. To change them, copy
 For each Pokédex number:
 
 1. **List** its cards with `GET /cards?dexId=eq:<n>`, paginated (`pagination:page`, `pagination:itemsPerPage`). The API returns no total count, so pagination stops at the first page with fewer items than the page size.
-2. **Exclude** TCG Pocket cards, using the set ids from `GET /series/tcgp`.
-3. **Fetch** each card's full details with `GET /cards/<id>`. This includes attacks, types, rarity and prices.
-4. **Write** one JSON file per Pokémon.
+2. **Fetch** each card's full details with `GET /cards/<id>`. This includes attacks, types, rarity and prices, when the card has them.
+3. **Write** one JSON file per Pokémon.
 
 Handling of the API:
 
