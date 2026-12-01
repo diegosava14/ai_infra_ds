@@ -7,7 +7,7 @@ into one row per card / market / variant / date.
 
 import logging
 
-from config import Settings
+from common.config import Settings
 
 log = logging.getLogger("silver")
 

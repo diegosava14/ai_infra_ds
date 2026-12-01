@@ -12,10 +12,8 @@ import sys
 import time
 from datetime import datetime, timezone
 
-import bronze
-import gold
-import silver
-from config import Settings
+from common.config import Settings
+from stages import bronze, gold, silver
 
 STAGES = {"bronze": bronze.run, "silver": silver.run, "gold": gold.run}
 
@@ -66,9 +64,10 @@ def main() -> int:
         if name == "bronze":
             log.info(
                 "bronze summary: %d Pokémon written, %d skipped, %d failed, "
-                "%d cards, %d Pocket cards excluded, %d HTTP requests",
+                "%d cards, %d Pocket cards excluded, %d HTTP requests, %d rows loaded",
                 result["pokemon_written"], result["pokemon_skipped"], result["pokemon_failed"],
                 result["cards_fetched"], result["pocket_cards_excluded"], result["http_requests"],
+                result["rows_loaded"],
             )
             if result["pokemon_failed"]:
                 log.error("bronze: %d Pokémon failed, rerun today to retry them", result["pokemon_failed"])

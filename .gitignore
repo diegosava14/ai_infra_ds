@@ -1,6 +1,7 @@
-pyproject.toml
-uv.lock
+/pyproject.toml
+/uv.lock
 .venv/
 .env
 data/
 __pycache__/
+.DS_Store

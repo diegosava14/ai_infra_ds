@@ -1,10 +1,15 @@
-"""Bronze stage: extract raw Pokémon card data from the TCGdex API.
+"""Bronze stage: extract raw Pokémon card data from the TCGdex API and load it as-is.
 
-For every Pokédex number in DEX_RANGE:
+Extract, for every Pokédex number in DEX_RANGE:
   1. page through   GET /cards?dexId=eq:<n>   to discover the card ids
   2. drop TCG Pocket cards (digital game, no market prices)
   3. GET /cards/<id> for each card (full card data + current prices)
   4. write the cards, unmodified, to  <BRONZE_DIR>/<run_date>/pokemon/<dex>.json
+  5. write a manifest for this invocation: <BRONZE_DIR>/<run_date>/_manifest_<start>.json
+
+Load (into Postgres, schema in database/bronze.sql):
+  6. replace that run date's rows in bronze.raw_cards (one row per card per file)
+  7. add the run date's manifests to bronze.extraction_runs
 
 Bronze is append-only: every run date gets its own folder and older folders are
 never touched (that is how the price history builds up). Rerunning on the same
@@ -15,93 +20,22 @@ import json
 import logging
 import os
 import tempfile
-import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
 
-import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+from psycopg.types.json import Jsonb
 
-from config import Settings
+from clients.tcgdex import TCGdexClient
+from common import db
+from common.config import Settings
 
 log = logging.getLogger("bronze")
-
-API_BASE = "https://api.tcgdex.net/v2/en"
-MAX_PAGES = 100  # safety net so a misbehaving API can't make us loop forever
 
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-# --------------------------------------------------------------------------- #
-# API client
-# --------------------------------------------------------------------------- #
-class TCGdexClient:
-    """Thin wrapper around requests with retries, a polite delay and a request counter."""
-
-    def __init__(self, delay: float, workers: int):
-        self.delay = delay
-        self._lock = threading.Lock()
-        self.requests_made = 0
-
-        # Retry on rate limiting (429) and server errors (5xx). urllib3 waits
-        # according to the Retry-After header if present, otherwise it backs
-        # off exponentially: 1s, 2s, 4s, 8s, 16s.
-        retry = Retry(
-            total=5,
-            backoff_factor=1,
-            status_forcelist=(429, 500, 502, 503, 504),
-            allowed_methods=("GET",),
-            respect_retry_after_header=True,
-        )
-        self.session = requests.Session()
-        self.session.mount("https://", HTTPAdapter(max_retries=retry, pool_maxsize=max(workers, 10)))
-        self.session.headers.update(
-            {"User-Agent": "tcgdex-etl-student-project/0.1", "Accept": "application/json"}
-        )
-
-    def get(self, path: str, params: dict | None = None):
-        """GET a path and return the parsed JSON response."""
-        response = self.session.get(f"{API_BASE}{path}", params=params, timeout=30)
-        with self._lock:
-            self.requests_made += 1
-        time.sleep(self.delay)  # be polite to a free, community-run API
-        response.raise_for_status()
-        return response.json()
-
-    def pocket_set_ids(self) -> set[str]:
-        """Ids of all TCG Pocket sets (series 'tcgp')."""
-        return {s["id"] for s in self.get("/series/tcgp").get("sets", [])}
-
-    def list_card_ids(self, dex_id: int, page_size: int) -> tuple[list[str], int]:
-        """All card ids for one Pokédex number, plus the number of pages it took.
-
-        TCGdex returns no total count, so we stop when a page comes back with
-        fewer items than the page size (or empty).
-        """
-        ids = []
-        for page in range(1, MAX_PAGES + 1):
-            items = self.get(
-                "/cards",
-                params={
-                    "dexId": f"eq:{dex_id}",  # exact match ('dexId=25' alone is a loose match)
-                    "pagination:page": page,
-                    "pagination:itemsPerPage": page_size,
-                },
-            )
-            ids.extend(item["id"] for item in items)
-            if len(items) < page_size:
-                # dict.fromkeys de-duplicates while keeping the API order
-                return list(dict.fromkeys(ids)), page
-        raise RuntimeError(f"dex {dex_id}: more than {MAX_PAGES} pages, aborting")
-
-    def card(self, card_id: str) -> dict:
-        return self.get(f"/cards/{quote(card_id, safe='')}")
 
 
 # --------------------------------------------------------------------------- #
@@ -186,9 +120,9 @@ def extract_pokemon(
 
 
 # --------------------------------------------------------------------------- #
-# Stage entry point
+# Extract: API -> files
 # --------------------------------------------------------------------------- #
-def run(settings: Settings, run_date: str, force: bool = False) -> dict:
+def extract(settings: Settings, run_date: str, force: bool = False) -> dict:
     run_dir = settings.bronze_dir / run_date
     pokemon_dir = run_dir / "pokemon"
     pokemon_dir.mkdir(parents=True, exist_ok=True)
@@ -198,7 +132,7 @@ def run(settings: Settings, run_date: str, force: bool = False) -> dict:
         leftover.unlink()
 
     client = TCGdexClient(settings.request_delay, settings.workers)
-    started_at, t0 = utc_now(), time.monotonic()
+    started, t0 = datetime.now(timezone.utc), time.monotonic()
 
     pocket_sets = client.pocket_set_ids() if settings.exclude_pocket else set()
     log.info(
@@ -243,7 +177,7 @@ def run(settings: Settings, run_date: str, force: bool = False) -> dict:
         "stage": "bronze",
         "run_date": run_date,
         "dex_range": settings.dex_range,
-        "started_at": started_at,
+        "started_at": started.isoformat(timespec="seconds"),
         "finished_at": utc_now(),
         "duration_seconds": round(time.monotonic() - t0, 1),
         "pokemon_written": written,
@@ -254,5 +188,84 @@ def run(settings: Settings, run_date: str, force: bool = False) -> dict:
         "http_requests": client.requests_made,
         "failed": failed,
     }
-    write_json_atomic(summary, run_dir / "_manifest.json")
+    # One manifest per invocation, so a same-day resume doesn't overwrite the first run's numbers
+    write_json_atomic(summary, run_dir / f"_manifest_{started:%Y%m%dT%H%M%SZ}.json")
+    return summary
+
+
+# --------------------------------------------------------------------------- #
+# Load: files -> Postgres (bronze schema)
+# --------------------------------------------------------------------------- #
+INSERT_CARD = """
+    INSERT INTO bronze.raw_cards (run_date, dex_id, card_id, fetched_at, payload, source_file)
+    VALUES (%s, %s, %s, %s, %s, %s)
+"""
+
+INSERT_RUN = """
+    INSERT INTO bronze.extraction_runs (
+        started_at, run_date, finished_at, dex_range, duration_seconds,
+        pokemon_written, pokemon_skipped, pokemon_failed, cards_fetched,
+        pocket_cards_excluded, http_requests, manifest, source_file
+    )
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    ON CONFLICT (started_at) DO NOTHING
+"""
+
+
+def load(settings: Settings, run_date: str) -> dict:
+    """Load every file of one run date into the bronze tables.
+
+    Cards: that date's rows are deleted and re-inserted in one transaction, so
+    loading the same date twice never creates duplicates.
+    Runs: each manifest is inserted once (ON CONFLICT DO NOTHING).
+    """
+    run_dir = settings.bronze_dir / run_date
+
+    card_rows = []
+    for path in sorted((run_dir / "pokemon").glob("*.json")):
+        document = json.loads(path.read_text(encoding="utf-8"))
+        source_file = str(path.relative_to(settings.bronze_dir))
+        for card in document["cards"]:
+            card_rows.append((
+                run_date,
+                document["_meta"]["dex_id"],
+                card["payload"]["id"],
+                card["fetched_at"],
+                Jsonb(card["payload"]),
+                source_file,
+            ))
+
+    run_rows = []
+    for path in sorted(run_dir.glob("_manifest*.json")):
+        m = json.loads(path.read_text(encoding="utf-8"))
+        run_rows.append((
+            m["started_at"], m["run_date"], m["finished_at"], m["dex_range"], m["duration_seconds"],
+            m["pokemon_written"], m["pokemon_skipped"], m["pokemon_failed"], m["cards_fetched"],
+            m["pocket_cards_excluded"], m["http_requests"], Jsonb(m),
+            str(path.relative_to(settings.bronze_dir)),
+        ))
+
+    with db.connect(settings) as conn:
+        db.apply_schema(conn, settings, "bronze.sql")
+        with conn.transaction(), conn.cursor() as cur:
+            cur.execute("DELETE FROM bronze.raw_cards WHERE run_date = %s", (run_date,))
+            deleted = cur.rowcount
+            cur.executemany(INSERT_CARD, card_rows)
+            for row in run_rows:
+                cur.execute(INSERT_RUN, row)
+
+    log.info(
+        "Loaded %s: %d card rows into bronze.raw_cards (replaced %d), %d manifest(s) checked",
+        run_date, len(card_rows), deleted, len(run_rows),
+    )
+    return {"rows_loaded": len(card_rows), "rows_replaced": deleted, "manifests": len(run_rows)}
+
+
+# --------------------------------------------------------------------------- #
+# Stage entry point
+# --------------------------------------------------------------------------- #
+def run(settings: Settings, run_date: str, force: bool = False) -> dict:
+    """Bronze = extract (API -> files) + load (files -> bronze tables)."""
+    summary = extract(settings, run_date, force=force)
+    summary.update(load(settings, run_date))
     return summary

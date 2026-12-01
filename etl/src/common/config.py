@@ -16,6 +16,7 @@ def parse_dex_range(text: str) -> list[int]:
 
 @dataclass(frozen=True)
 class Settings:
+    # Extraction
     dex_range: str
     dex_ids: list[int]
     exclude_pocket: bool
@@ -23,6 +24,13 @@ class Settings:
     request_delay: float
     page_size: int
     bronze_dir: Path
+    # Database
+    database_dir: Path  # folder with the schema files (database/ mounted into the container)
+    pg_host: str
+    pg_port: int
+    pg_user: str
+    pg_password: str
+    pg_db: str
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -35,4 +43,10 @@ class Settings:
             request_delay=float(os.getenv("REQUEST_DELAY", "0.1")),
             page_size=int(os.getenv("PAGE_SIZE", "50")),
             bronze_dir=Path(os.getenv("BRONZE_DIR", "/data/bronze")),
+            database_dir=Path(os.getenv("DATABASE_DIR", "/app/database")),
+            pg_host=os.getenv("POSTGRES_HOST", "db"),
+            pg_port=int(os.getenv("POSTGRES_PORT", "5432")),
+            pg_user=os.getenv("POSTGRES_USER", "tcg"),
+            pg_password=os.getenv("POSTGRES_PASSWORD", "tcg"),
+            pg_db=os.getenv("POSTGRES_DB", "tcg"),
         )

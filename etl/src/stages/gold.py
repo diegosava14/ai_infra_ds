@@ -6,7 +6,7 @@ biggest price movers between runs, USD vs EUR comparison.
 
 import logging
 
-from config import Settings
+from common.config import Settings
 
 log = logging.getLogger("gold")
 

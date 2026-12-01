@@ -1,14 +1,20 @@
 FROM python:3.12-slim
 
+# uv binary from the official image (version pinned for reproducible builds)
+COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /bin/uv
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PYTHON_DOWNLOADS=never
 
 WORKDIR /app
 
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+# Install dependencies exactly as pinned in uv.lock (--frozen: fail if the lock is out of date)
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-dev --no-install-project
+ENV PATH="/app/.venv/bin:$PATH"
 
 COPY src/ ./src/
 
