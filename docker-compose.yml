@@ -1,0 +1,37 @@
+services:
+  etl:
+    build: ./etl
+    image: tcgdex-etl
+    env_file:
+      - path: .env
+        required: false  # defaults live in etl/src/config.py; copy .env.example to .env to override
+    environment:
+      POSTGRES_HOST: db  # the db service's name on the Compose network
+      POSTGRES_USER: ${POSTGRES_USER:-tcg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tcg}
+      POSTGRES_DB: ${POSTGRES_DB:-tcg}
+    volumes:
+      - ./data:/data
+      - ./database:/app/database:ro  # SQL schema files, applied by the ETL on start
+    depends_on:
+      db:
+        condition: service_healthy  # start the ETL only once Postgres accepts connections
+
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-tcg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tcg}  # required: the image refuses to start without a password
+      POSTGRES_DB: ${POSTGRES_DB:-tcg}
+    ports:
+      - "127.0.0.1:5432:5432"  # reachable from this Mac only (DBeaver, VS Code, psql)
+    volumes:
+      - pgdata:/var/lib/postgresql/data  # named volume: survives `docker compose down` (only `down -v` deletes it)
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
