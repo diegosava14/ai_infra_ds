@@ -1,7 +1,7 @@
 """ETL orchestrator: runs the bronze -> silver -> gold stages in order.
 
 Usage:
-    python etl.py                          # bronze only (default for now)
+    python etl.py                          # bronze + silver (default)
     python etl.py --stages bronze,silver,gold
     python etl.py --force                  # re-extract today's data from scratch
 """
@@ -24,8 +24,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="TCGdex Pokémon card ETL")
     parser.add_argument(
         "--stages",
-        default="bronze",
-        help="comma-separated stages to run, in order (default: bronze)",
+        default="bronze,silver",
+        help="comma-separated stages to run, in order (default: bronze,silver)",
     )
     parser.add_argument(
         "--force",
@@ -72,6 +72,16 @@ def main() -> int:
             if result["pokemon_failed"]:
                 log.error("bronze: %d Pokémon failed, rerun today to retry them", result["pokemon_failed"])
                 exit_code = 1
+            if result.get("species_failed"):
+                log.warning("bronze: PokéAPI failed for dex %s, retried on the next run", result["species_failed"])
+
+        if name == "silver":
+            log.info(
+                "silver summary: dates %s, %d cards (%d with price), %d price rows, "
+                "%d Pokémon (%d without name), %d sets",
+                ", ".join(result["dates_processed"]) or "none", result["cards"], result["cards_with_price"],
+                result["price_rows"], result["pokemon"], result["pokemon_unnamed"], result["sets"],
+            )
 
     return exit_code
 
