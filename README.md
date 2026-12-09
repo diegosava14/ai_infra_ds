@@ -9,6 +9,7 @@ from the [TCGdex API](https://tcgdex.dev) and loads it into PostgreSQL using a
 | **Bronze** | ✅ Done | Extracts raw card data from the API, saves it as JSON files and loads it unchanged into Postgres |
 | **Silver** | ⏳ Placeholder | Will clean, type and normalise the data (cards, prices per date) |
 | **Gold** | ⏳ Placeholder | Will build analytics tables (price evolution, top movers, USD vs EUR) |
+| **Viz** | 🚧 Skeleton | Streamlit dashboard at http://localhost:8501, reads the tables above |
 
 ## Architecture
 
@@ -22,7 +23,8 @@ TCGdex API  ──►  │  bronze: extract ──► data/bronze/<date>/*.json 
 
 - **`etl`**: Python 3.12 image (`etl/Dockerfile`). Dependencies are installed with [uv](https://docs.astral.sh/uv/) from `etl/uv.lock`, so every build gets exactly the same package versions. Runs once and exits.
 - **`db`**: official `postgres:16` image. Data is kept in the named volume `pgdata`.
-- The ETL waits until Postgres is healthy before starting.
+- **`viz`**: Streamlit dashboard (`viz/Dockerfile`). Long-running, published on `localhost:8501`. Read-only: it never writes to the database.
+- The ETL and viz wait until Postgres is healthy before starting.
 
 ## Data source
 
@@ -133,6 +135,34 @@ Loading a day replaces that day's rows in a single transaction, so reloading nev
 - **New day:** a new folder and new rows are created. Older days are never modified.
 - **Duplicates:** cards featuring two Pokémon (e.g. Tag Team cards) appear once per Pokémon in bronze. Silver will de-duplicate them.
 
+## Dashboard (viz)
+
+```bash
+docker compose up -d viz      # starts db + dashboard, then open http://localhost:8501
+docker compose logs -f viz    # see its logs
+docker compose stop viz       # stop it
+```
+
+Tabs:
+
+| Tab | Source | Status |
+|---|---|---|
+| Pipeline | `bronze.extraction_runs` | ✅ ETL runs, cards and failures |
+| Cards | `bronze.raw_cards` (latest snapshot) | ✅ search by name, TCGPlayer holofoil price. Will move to silver |
+| Price evolution | `gold.price_evolution` | ⏳ placeholder until gold exists |
+| Predictions | `ml.predictions` | ⏳ placeholder until the ML container exists |
+
+Tabs whose table doesn't exist yet show a message instead of failing. The table
+names for gold and ML are provisional and must match what those stages create.
+
+For development without rebuilding the image (with the db container up):
+
+```bash
+cd viz
+uv sync
+uv run streamlit run src/app.py   # connects to localhost:5432
+```
+
 ## Querying the database
 
 Postgres is exposed on `localhost:5432`, from this machine only.
@@ -193,6 +223,13 @@ ORDER BY started_at;
 │           ├── bronze.py     # extract (API → files) + load (files → bronze tables)
 │           ├── silver.py     # placeholder
 │           └── gold.py       # placeholder
+├── viz/
+│   ├── Dockerfile            # Streamlit on port 8501, dependencies with uv from uv.lock
+│   ├── pyproject.toml        # dependencies: streamlit, psycopg, pandas
+│   ├── uv.lock
+│   └── src/
+│       ├── app.py            # dashboard: one tab per pipeline stage
+│       └── db.py             # read-only queries (cached 5 min)
 └── data/                     # bronze output (git-ignored)
 ```
 
