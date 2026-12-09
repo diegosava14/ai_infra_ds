@@ -46,9 +46,11 @@ ORDER BY payload->'set'->>'id', run_date
 ON CONFLICT (set_id) DO UPDATE
     SET first_seen = LEAST(silver.sets.first_seen, EXCLUDED.first_seen);
 
--- 5. Cards: static fields from the earliest date; afterwards only first/last_seen change.
+-- 5. Cards: static fields from the earliest date; afterwards only first/last_seen change,
+--    and image_url is filled in if it was still NULL (cards loaded before the column existed,
+--    or a card whose image appeared later).
 INSERT INTO silver.cards (card_id, name, set_id, local_id, category, rarity, hp, types, stage,
-                          first_seen, last_seen)
+                          image_url, first_seen, last_seen)
 SELECT DISTINCT ON (card_id)
        card_id,
        payload->>'name',
@@ -60,13 +62,15 @@ SELECT DISTINCT ON (card_id)
        CASE WHEN jsonb_typeof(payload->'types') = 'array'
             THEN ARRAY(SELECT jsonb_array_elements_text(payload->'types')) END,
        payload->>'stage',
+       NULLIF(payload->>'image', ''),
        min(run_date) OVER (PARTITION BY card_id),
        max(run_date) OVER (PARTITION BY card_id)
 FROM _cards
 ORDER BY card_id, run_date
 ON CONFLICT (card_id) DO UPDATE
     SET first_seen = LEAST(silver.cards.first_seen, EXCLUDED.first_seen),
-        last_seen  = GREATEST(silver.cards.last_seen, EXCLUDED.last_seen);
+        last_seen  = GREATEST(silver.cards.last_seen, EXCLUDED.last_seen),
+        image_url  = COALESCE(silver.cards.image_url, EXCLUDED.image_url);
 
 -- 6. Card <-> Pokémon bridge.
 INSERT INTO silver.card_pokemon (card_id, dex_id)

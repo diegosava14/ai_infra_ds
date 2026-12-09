@@ -157,6 +157,33 @@ def test_pokemon_name_filled_later(conn, settings):
     assert rows(conn, "SELECT name FROM silver.pokemon WHERE dex_id = 448") == [("Lucario",)]
 
 
+IMG = "https://assets.tcgdex.net/en/dp/dp2/122"
+
+
+def test_image_url_base_or_null(conn, settings):
+    insert_bronze_card(conn, DAY2, 448, make_card("a-1", image=IMG))
+    insert_bronze_card(conn, DAY2, 448, make_card("a-2"))             # no image key
+    insert_bronze_card(conn, DAY2, 448, make_card("a-3", image=""))   # empty string
+
+    silver.run(settings, DAY2)
+
+    assert rows(conn, "SELECT card_id, image_url FROM silver.cards ORDER BY card_id") == [
+        ("a-1", IMG), ("a-2", None), ("a-3", None)]
+
+
+def test_image_url_filled_later_but_not_overwritten(conn, settings):
+    insert_bronze_card(conn, DAY1, 448, make_card("a-1"))             # no image on day 1
+    insert_bronze_card(conn, DAY1, 448, make_card("a-2", image=IMG))
+    silver.run(settings, DAY1)
+
+    insert_bronze_card(conn, DAY2, 448, make_card("a-1", image=IMG))
+    insert_bronze_card(conn, DAY2, 448, make_card("a-2", image=IMG + "-changed"))
+    silver.run(settings, DAY2)
+
+    assert rows(conn, "SELECT card_id, image_url FROM silver.cards ORDER BY card_id") == [
+        ("a-1", IMG), ("a-2", IMG)]
+
+
 def test_types_and_hp_typed(conn, settings):
     insert_bronze_card(conn, DAY2, 448, make_card("a-1"))
     bare = make_card("a-2")

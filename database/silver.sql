@@ -34,10 +34,15 @@ CREATE TABLE IF NOT EXISTS silver.cards (
     hp          INTEGER,
     types       TEXT[],
     stage       TEXT,
+    image_url   TEXT,                              -- TCGdex base URL, NULL if the card has none
     has_price   BOOLEAN  NOT NULL DEFAULT false,  -- has a price row on its last_seen date
     first_seen  DATE     NOT NULL,
     last_seen   DATE     NOT NULL
 );
+
+-- image_url was added after the first release: add it to databases created before.
+-- It is a base URL: append '/high.png' or '/low.webp' (done in gold, not stored here).
+ALTER TABLE silver.cards ADD COLUMN IF NOT EXISTS image_url TEXT;
 
 -- Bridge: which Pokémon each card shows. A Tag Team card has one row per Pokémon.
 CREATE TABLE IF NOT EXISTS silver.card_pokemon (
