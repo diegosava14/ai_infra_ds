@@ -10,3 +10,12 @@ dependencies = [
 
 [tool.uv]
 package = false  # an application run from src/, not an installable package
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
