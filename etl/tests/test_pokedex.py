@@ -36,3 +36,14 @@ def test_fetch_missing_species_records_failures(conn):
 
     assert result == {"species_fetched": 1, "species_failed": [449]}
     assert conn.execute("SELECT dex_id FROM bronze.raw_pokemon").fetchall() == [(448,)]
+
+
+def test_fetch_missing_species_stops_after_consecutive_failures(conn):
+    for dex_id in (448, 449, 450, 451, 452):
+        insert_bronze_card(conn, "2026-12-09", dex_id, make_card(f"a-{dex_id}", dex_ids=[dex_id]))
+    client = FakeClient(fail={448, 449, 450, 451, 452})
+
+    result = fetch_missing_species(conn, client)
+
+    assert client.calls == [448, 449, 450]  # PokéAPI looks down: stop asking
+    assert result == {"species_fetched": 0, "species_failed": [448, 449, 450, 451, 452]}
