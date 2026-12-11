@@ -1,7 +1,7 @@
 """ETL orchestrator: runs the bronze -> silver -> gold stages in order.
 
 Usage:
-    python etl.py                          # bronze + silver (default)
+    python etl.py                          # bronze + silver + gold (default)
     python etl.py --stages bronze,silver,gold
     python etl.py --force                  # re-extract today's data from scratch
 """
@@ -24,8 +24,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="TCGdex Pokémon card ETL")
     parser.add_argument(
         "--stages",
-        default="bronze,silver",
-        help="comma-separated stages to run, in order (default: bronze,silver)",
+        default="bronze,silver,gold",
+        help="comma-separated stages to run, in order (default: bronze,silver,gold)",
     )
     parser.add_argument(
         "--force",
@@ -81,6 +81,12 @@ def main() -> int:
                 "%d Pokémon (%d without name), %d sets",
                 ", ".join(result["dates_processed"]) or "none", result["cards"], result["cards_with_price"],
                 result["price_rows"], result["pokemon"], result["pokemon_unnamed"], result["sets"],
+            )
+
+        if name == "gold":
+            log.info(
+                "gold summary: %d cards, %d card prices by day, %d Pokémon values by day",
+                result["cards"], result["price_evolution"], result["pokemon_value"],
             )
 
     return exit_code

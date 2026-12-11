@@ -26,4 +26,4 @@ USER etl
 
 WORKDIR /app/src
 ENTRYPOINT ["python", "etl.py"]
-CMD ["--stages", "bronze,silver"]
+CMD ["--stages", "bronze,silver,gold"]
