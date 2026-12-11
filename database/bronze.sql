@@ -37,3 +37,12 @@ CREATE TABLE IF NOT EXISTS bronze.extraction_runs (
 );
 
 CREATE INDEX IF NOT EXISTS extraction_runs_run_date_idx ON bronze.extraction_runs (run_date);
+
+-- Raw PokéAPI pokemon-species responses, one per Pokédex number seen in any card's dexId.
+-- Fetched once per number (only missing ones); silver takes the English name from it.
+CREATE TABLE IF NOT EXISTS bronze.raw_pokemon (
+    dex_id      INTEGER      PRIMARY KEY,
+    fetched_at  TIMESTAMPTZ  NOT NULL,
+    payload     JSONB        NOT NULL,                -- untouched API response
+    loaded_at   TIMESTAMPTZ  NOT NULL DEFAULT now()
+);
