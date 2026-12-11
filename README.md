@@ -9,7 +9,7 @@ and loads it into PostgreSQL using a
 |---|---|---|
 | **Bronze** | ✅ Done | Extracts raw card data from the API, saves it as JSON files and loads it unchanged into Postgres |
 | **Silver** | ✅ Done | Turns the raw JSON into clean tables joined by ids: Pokémon, sets, cards, card ↔ Pokémon, prices per day |
-| **Gold** | ⏳ Placeholder | Will build analytics tables (price evolution, top movers, USD vs EUR) |
+| **Gold** | ✅ Done | Three general-purpose views that the dashboard and the model read: cards, price evolution, value per Pokémon |
 
 ## Architecture
 
@@ -18,7 +18,7 @@ and loads it into PostgreSQL using a
 TCGdex API  ──►  │  bronze: extract ──► data/bronze/<date>/*.json ──► load       │ ──►  db container
 PokéAPI     ──►  │          + Pokédex names (only missing numbers)               │      (PostgreSQL 16)
 (REST, JSON)     │  silver: SQL inside Postgres (bronze tables ──► silver)       │      schemas: bronze,
-                 │  gold:   (todo)                                               │      silver, …
+                 │  gold:   SQL views (silver ──► gold)                          │      silver, gold
                  └───────────────────────────────────────────────────────────────┘
 ```
 
@@ -57,7 +57,7 @@ From the repository root:
 
 ```bash
 docker compose build          # needed the first time and after code changes
-docker compose run --rm etl   # bronze (extract Gen 4 + load) and silver
+docker compose run --rm etl   # the whole pipeline: bronze, silver and gold
 ```
 
 A full Gen 4 run takes about 2 minutes (~1,900 cards, ~2,000 HTTP requests).
@@ -69,7 +69,7 @@ docker compose run --rm -e DEX_RANGE=445 etl              # a single Pokémon (q
 docker compose run --rm -e DEX_RANGE=1-493 etl            # Gen 1–4
 docker compose run --rm etl --force                       # re-fetch everything for today
 docker compose run --rm etl --stages bronze               # bronze only
-docker compose run --rm etl --stages silver               # silver only, from what bronze already has
+docker compose run --rm etl --stages silver,gold          # rebuild from what bronze already has, no API calls
 ```
 
 ### Stopping
@@ -164,6 +164,51 @@ the design in [`docs/superpowers/specs/`](docs/superpowers/specs/).
 - **Reruns:** a day's prices are replaced, never appended twice. Everything runs in one transaction.
 - **Not in silver:** attacks, weaknesses, resistances and retreat cost; they stay in bronze's JSON.
 
+## Gold stage
+
+Gold is what the dashboard and the model read, so they never need silver or bronze tables for prices.
+Instead of one table per chart there are three general-purpose views, defined in
+[`database/gold.sql`](database/gold.sql): a new chart is a filter, a sort or a `GROUP BY` over one of them.
+
+| View | Grain | Use it for |
+|---|---|---|
+| `gold.cards` | card (priced or not) | galleries with images, search, comparing rarities, types or sets, features for a model |
+| `gold.price_evolution` | card + day | price over time, biggest movers, USD vs EUR |
+| `gold.pokemon_value` | Pokémon + day | most valuable Pokémon and how they change |
+
+- **Why views:** they are always in sync with silver, cannot hold duplicates, and changing a column means editing one file.
+- **Reference price:** `price_eur` is Cardmarket's `trend` (normal variant). `price_usd` is TCGPlayer's market price for the cheapest variant. Each stays in its own currency; nothing is converted.
+- **Changes (%):** `pct_vs_prev` compares with the previous day *we have* (`prev_date`), which may not be yesterday. `pct_vs_avg7` and `pct_vs_avg30` compare with Cardmarket's own averages, so they work from the first day.
+- **Outliers:** `is_outlier` is true when the price is more than double or less than half its 7-day average (a few odd sales distort it, about 4% of cards). Filter them out of rankings.
+- **Tag Team cards** count for each of their Pokémon in `gold.pokemon_value`, so don't add that view up across Pokémon.
+- **Sets:** we only have Gen 4 Pokémon, around 10% of a typical set, so a sum per set is not the value of the set.
+
+Recipes:
+
+```sql
+-- price of one card over time
+SELECT price_date, price_eur, price_usd FROM gold.price_evolution
+WHERE card_id = 'sm10-120' ORDER BY price_date;
+
+-- biggest risers on the latest day
+SELECT name, set_name, price_eur, pct_vs_prev FROM gold.price_evolution
+WHERE price_date = (SELECT max(price_date) FROM gold.price_evolution)
+  AND NOT is_outlier AND price_eur >= 1 AND pct_vs_prev IS NOT NULL
+ORDER BY pct_vs_prev DESC LIMIT 10;
+
+-- typical price by rarity
+SELECT rarity, count(*), percentile_cont(0.5) WITHIN GROUP (ORDER BY price_eur) AS median_eur
+FROM gold.cards WHERE price_eur IS NOT NULL GROUP BY rarity ORDER BY median_eur DESC;
+
+-- price by energy type (types is an array: unnest it)
+SELECT type, round(avg(price_eur), 2) FROM gold.cards, unnest(types) AS type GROUP BY type ORDER BY 2 DESC;
+
+-- most valuable Pokémon on the latest day
+SELECT pokemon, total_eur, median_eur FROM gold.pokemon_value
+WHERE price_date = (SELECT max(price_date) FROM gold.pokemon_value)
+ORDER BY total_eur DESC LIMIT 10;
+```
+
 ## Querying the database
 
 Postgres is exposed on `localhost:5432`, from this machine only.
@@ -227,7 +272,8 @@ ORDER BY started_at;
 ├── database/
 │   ├── bronze.sql            # bronze schema
 │   ├── silver.sql            # silver schema
-│   └── silver_transform.sql  # bronze -> silver, SQL run inside Postgres
+│   ├── silver_transform.sql  # bronze -> silver, SQL run inside Postgres
+│   └── gold.sql              # gold views, built only from silver
 ├── etl/
 │   ├── Dockerfile            # installs dependencies with uv from uv.lock
 │   ├── pyproject.toml        # dependencies: requests, psycopg (dev: pytest)
@@ -245,7 +291,7 @@ ORDER BY started_at;
 │   │       ├── bronze.py     # extract (API → files) + load (files → bronze tables)
 │   │       ├── pokedex.py    # bronze follow-up: PokéAPI species for new Pokédex numbers
 │   │       ├── silver.py     # runs database/silver_transform.sql in one transaction
-│   │       └── gold.py       # placeholder
+│   │       └── gold.py       # (re)creates the gold views and checks their keys
 │   └── tests/                # pytest, against a throwaway tcg_test database
 ├── docs/                     # design docs and the silver diagram
 └── data/                     # bronze output (git-ignored)
@@ -264,5 +310,4 @@ uv run pytest
 
 ## Next steps
 
-- **Gold:** price evolution per card and per set, top movers, USD vs EUR comparison.
 - **Scheduling:** run the ETL daily to build the price history.

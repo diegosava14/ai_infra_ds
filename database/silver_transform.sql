@@ -62,7 +62,9 @@ SELECT DISTINCT ON (card_id)
        CASE WHEN jsonb_typeof(payload->'types') = 'array'
             THEN ARRAY(SELECT jsonb_array_elements_text(payload->'types')) END,
        payload->>'stage',
-       NULLIF(payload->>'image', ''),
+       -- first day that has an image: several dates can be processed at once
+       first_value(NULLIF(payload->>'image', '')) OVER (
+           PARTITION BY card_id ORDER BY NULLIF(payload->>'image', '') IS NULL, run_date),
        min(run_date) OVER (PARTITION BY card_id),
        max(run_date) OVER (PARTITION BY card_id)
 FROM _cards

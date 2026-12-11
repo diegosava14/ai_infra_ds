@@ -59,6 +59,9 @@ def conn(settings: Settings, _test_database):
         if tables:
             conn.execute("TRUNCATE " + ", ".join(t for (t,) in tables) + " CASCADE")
         conn.commit()
+        # Each SELECT in a test must release its locks at once: the stages run on their own
+        # connection and their schema changes (ALTER TABLE, DROP VIEW) would wait forever.
+        conn.autocommit = True
         yield conn
 
 
