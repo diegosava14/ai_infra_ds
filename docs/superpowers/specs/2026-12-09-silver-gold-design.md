@@ -1,6 +1,6 @@
 # Diseño de las capas silver y gold
 
-Fecha: 9 de diciembre de 2026 · Estado: pendiente de aprobación
+Fecha: 9 de diciembre de 2026 · Silver: aprobado e implementado · Gold: rediseñado y aprobado el 11 de diciembre de 2026
 
 ## Para qué
 
@@ -36,7 +36,7 @@ Se implementa en dos fases, cada una en su propia rama y pull request: primero s
 | Tema | Decisión |
 |---|---|
 | Precio de referencia | `trend` de Cardmarket, en EUR |
-| Tablas de gold | `card_price_history`, `top_movers`, `pokemon_value`, `set_value`, `usd_vs_eur` |
+| Gold | Lo mínimo indispensable y flexible: tres vistas generales de las que sale cualquier gráfico o modelo (ver Fase 2) |
 | Ataques y similares | Fuera de silver |
 | Nombres de Pokémon | Desde la Pokédex (PokéAPI), por número |
 | Cómo se transforma | **Opción C**: SQL dentro de Postgres (`INSERT … SELECT … FROM bronze.raw_cards`). Python solo lanza el SQL y hace las llamadas a APIs externas |
@@ -110,30 +110,73 @@ Los datos que vienen de fuera se guardan siempre en bronze tal cual, como hace y
 
 ## Fase 2: gold
 
-### Nueva fuente: tipo de cambio
+### Qué se busca
 
-- **`bronze.raw_exchange_rates`** (`rate_date` PK, `fetched_at`, `payload` JSONB). Guarda la respuesta de Frankfurter (`https://api.frankfurter.app/<fecha>?from=EUR&to=USD`), una API gratuita sin clave que publica los tipos de cambio del Banco Central Europeo. Se pide en la etapa bronze, un día por ejecución, junto con los que falten.
-- **`silver.exchange_rates`** (`rate_date` PK, `eur_usd`).
-- El BCE no publica en fines de semana ni festivos. Para esos días se usa el último tipo publicado anterior a la fecha.
+Gold tiene que servir para lo que hacen hoy el dashboard y el modelo, y también para lo que se les ocurra después, con lo mínimo indispensable. Por eso no hay una tabla por gráfico, sino **tres vistas generales** con el máximo detalle útil y los nombres ya puestos. Cada gráfico nuevo es filtrar, ordenar o agrupar una de ellas.
 
-### Tablas (fichero `database/gold.sql`)
+El enunciado pone dos condiciones: el dashboard lee **solo de gold**, y cada capa se construye **solo a partir de la anterior**. Gold lee únicamente de silver.
 
-Las tablas de gold **se reconstruyen enteras en cada ejecución**. Hoy son pequeñas (unas 2.000 filas por día), y así se evitan inconsistencias.
+### Enfoques considerados
 
-**Precio de referencia de una carta en un día:** el `trend` de Cardmarket de la variante `normal`. Si no existe, el de la variante `holo`. Las cartas sin Cardmarket no tienen precio de referencia y no aparecen en gold, salvo en `usd_vs_eur`, donde tampoco pueden compararse y se excluyen.
-
-| Tabla | Una fila por | Columnas principales |
+| Enfoque | A favor | En contra |
 |---|---|---|
-| `gold.card_price_history` | carta y día | `card_id`, `price_date`, `name`, `set_id`, `ref_variant`, `trend_eur`, `avg1`, `avg7`, `avg30`, `change_1d` y `pct_1d` (respecto a la foto anterior; nulos si no la hay), `pct_vs_avg7` y `pct_vs_avg30` (trend frente a las medias de Cardmarket, disponibles desde el primer día) |
-| `gold.top_movers` | carta y ventana (`7d`, `30d`) en la última fecha | `card_id`, `name`, `window`, `trend_eur`, `pct_change`, `direction` (`up`/`down`), `rank` (1 = el que más se mueve en esa dirección). Basado en `pct_vs_avg7` y `pct_vs_avg30`. Solo cartas con `trend_eur ≥ 1 €`, para que las cartas de céntimos no dominen la tabla |
-| `gold.pokemon_value` | Pokémon y día | `dex_id`, `name`, `cards_priced`, `total_trend_eur`, `avg_trend_eur`, `max_trend_eur`, `top_card_id`. Una carta Tag Team cuenta para cada uno de sus Pokémon |
-| `gold.set_value` | colección y día | `set_id`, `name`, `cards_priced`, `total_trend_eur`, `avg_trend_eur`, `max_trend_eur`, `top_card_id` |
-| `gold.usd_vs_eur` | carta y día | `card_id`, `price_date`, `trend_eur`, `tcg_variant`, `market_usd`, `eur_usd`, `market_usd_in_eur`, `diff_pct`, `cheaper_in` (`EU`/`US`). La variante de TCGPlayer elegida es la de `market_price` más bajo, la que más se parece a la versión básica |
+| Una tabla por gráfico (diseño del 9 de diciembre: 5 tablas) | El dashboard no calcula nada | Cada idea nueva obliga a tocar gold |
+| Una sola tabla con todo | Un único sitio | Mezcla cartas y días; una carta Tag Team se repetiría y falsearía las sumas |
+| **Tres vistas generales** | Cubre lo de hoy y lo que venga; poco código | El dashboard hace filtros y agrupaciones sencillas |
+
+### Vistas y no tablas
+
+Son vistas de PostgreSQL: consultas guardadas con nombre, que se leen igual que una tabla. Siempre están al día con silver, no pueden duplicar datos y añadir una columna es cambiar un fichero. Con unas 1.800 filas por día, la consulta principal tarda unos 40 ms. Si algún día fueran lentas, se pueden convertir en tablas sin cambiar sus nombres.
+
+### `gold.cards`: una fila por carta
+
+Para galerías, buscadores, comparar rarezas, tipos o colecciones, y para el modelo.
+
+`card_id`, `name`, `pokemon` (nombres, text[]), `dex_ids` (integer[]), `set_id`, `set_name`, `category`, `rarity`, `hp`, `types` (text[]), `stage`, `image_url` (completa, acabada en `/high.png`), `has_price`, `first_seen`, `last_seen`, `price_date`, `price_eur`, `price_usd` (las tres, de su último día con precio).
+
+### `gold.price_evolution`: una fila por carta y día
+
+Para cualquier gráfico en el tiempo, las cartas que más suben o bajan, y EE. UU. frente a Europa. El nombre es el que ya espera el dashboard.
+
+- Identificación: `card_id`, `price_date`, `name`, `set_name`, `rarity`, `image_url`.
+- Europa (Cardmarket, variante `normal`): `price_eur` (= `trend`, el precio de referencia), `low_eur`, `avg1_eur`, `avg7_eur`, `avg30_eur`.
+- EE. UU. (TCGPlayer, la variante con `market_price` más bajo): `price_usd`, `usd_variant`.
+- Cambios, en %: `prev_date` y `pct_vs_prev` (frente al día anterior **que haya**, aunque falten días), `pct_vs_avg7`, `pct_vs_avg30`.
+- `is_outlier`: verdadero si `price_eur` es más del doble o menos de la mitad de `avg7_eur`. Les pasa a 64 de las 1.792 cartas con precio en euros, y sin este aviso coparían cualquier ranking.
+
+Las cartas con precio en un solo mercado también salen, con el otro vacío.
+
+### `gold.pokemon_value`: una fila por Pokémon y día
+
+Para rankings de Pokémon. Es la única agregación que se deja hecha, porque hacerla a mano es donde es fácil equivocarse: hay cartas con dos Pokémon.
+
+`dex_id`, `pokemon`, `price_date`, `cards_priced`, `total_eur`, `avg_eur`, `median_eur`, `max_eur`, `top_card_id`.
+
+Una carta Tag Team cuenta para cada uno de sus Pokémon, así que **no se puede sumar esta vista entre Pokémon** para sacar un total general; para eso está `price_evolution`.
+
+### Qué sale de cada una
+
+| Idea | Cómo |
+|---|---|
+| Precio de una carta en el tiempo | `price_evolution` filtrando por `card_id` |
+| Las que más suben | `price_evolution` del último día, sin `is_outlier`, con `price_eur >= 1`, ordenada por `pct_vs_avg7` |
+| Rareza, tipo o colección más cara | `cards` agrupando por esa columna |
+| EE. UU. frente a Europa | `price_evolution`: `price_usd` y `price_eur` |
+| Pokémon más valiosos | `pokemon_value` |
+| Predecir el precio | `cards`: `price_eur` es el objetivo; no usar `price_usd` como entrada |
+
+### Lo que se deja fuera
+
+- **`set_value`:** solo tenemos cartas de la 4.ª generación, un 10 % de cada colección (mediana). Agrupar `cards` por colección es posible, pero no es el valor de la colección.
+- **Tipo de cambio:** se guardan los precios en su moneda original. Sin una API más, bronze no cambia. El dashboard puede aplicar un cambio fijo, indicándolo.
+- **Ataques y debilidades:** el modelo de tipos los sigue leyendo de bronze y puede unirlos por `card_id`.
 
 ### Código
 
-- `etl/src/stages/gold.py` aplica `database/gold.sql` en una transacción y devuelve las filas por tabla.
-- `etl.py`: cuando gold esté hecho, las etapas por defecto pasan a ser `bronze,silver,gold`. Mientras solo exista silver, `bronze,silver`.
+- `database/gold.sql` borra y vuelve a crear solo estas tres vistas, en una transacción. No toca otros objetos que haya en el esquema `gold`.
+- `etl/src/stages/gold.py` aplica el fichero y comprueba que cada vista tiene una sola fila por clave. Si no, falla con un mensaje claro y el ETL se para. Devuelve las filas de cada vista.
+- `etl.py` y el `Dockerfile`: las etapas por defecto pasan a ser `bronze,silver,gold`.
+- Tests contra `tcg_test`, como en silver.
 
 ## Documentación
 
@@ -159,12 +202,11 @@ psycopg no admite **varias sentencias con parámetros en una sola llamada** a `e
 
 ## Decisiones de diseño tomadas por Claude (revisar)
 
-1. Los nombres de PokéAPI y el tipo de cambio se piden en la etapa **bronze** (tocando código del compañero), porque los datos externos entran siempre por bronze.
+1. Los nombres de PokéAPI se piden en la etapa **bronze** (tocando código del compañero), porque los datos externos entran siempre por bronze.
 2. Se guardan los nombres de **todos** los Pokémon que aparecen en las cartas, no solo los del rango, por las cartas compartidas.
 3. En las cartas existentes solo se actualizan `has_price` y `last_seen`.
 4. Silver procesa los días de bronze que falten, no solo el de hoy.
-5. Si no hay variante `normal` en Cardmarket, el precio de referencia es el `trend` de la variante holo.
-6. `top_movers` filtra cartas por debajo de 1 € y usa las medias de Cardmarket.
-7. Gold se reconstruye entero en cada ejecución.
-8. Tipo de cambio diario del BCE (vía Frankfurter) en lugar de uno fijo, porque uno fijo falsearía la comparación con el tiempo.
-9. En `usd_vs_eur`, la variante de TCGPlayer es la de precio más bajo.
+5. Gold son vistas, no tablas.
+6. `is_outlier` marca las cartas cuyo `trend` difiere más del doble de su media de 7 días; no se borran.
+7. En EE. UU. se usa la variante de TCGPlayer más barata, la que más se parece a la versión básica.
+8. `pct_vs_prev` compara con el último día que haya, no necesariamente con ayer.
