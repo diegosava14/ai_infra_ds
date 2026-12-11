@@ -1,0 +1,14 @@
+[project]
+name = "tcg-type-model"
+version = "0.1.0"
+description = "v1 model on the bronze TCGdex data: predict a card's energy type from its stats"
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "pandas>=3.1.2",
+    "psycopg[binary]>=3.2",
+    "scikit-learn>=1.9.1",
+]
+
+[tool.uv]
+package = false  # a script run from src/, not an installable package
