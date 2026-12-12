@@ -30,6 +30,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      etl:
+        # `docker compose up` runs the whole pipeline first, so the dashboard opens with fresh data.
+        # If the ETL fails, the dashboard doesn't start (a failed stage stops the pipeline).
+        # To open it without running the ETL: docker compose up -d --no-deps viz
+        condition: service_completed_successfully
     restart: unless-stopped  # long-running service, unlike etl
 
   db:

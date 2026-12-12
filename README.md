@@ -55,18 +55,28 @@ After changing dependencies, rebuild the image with `docker compose build`.
 
 ## Quick start
 
-From the repository root:
+From the repository root, **one command** runs the whole pipeline and opens the dashboard:
 
 ```bash
-docker compose build          # needed the first time and after code changes
-docker compose run --rm etl   # the whole pipeline: bronze, silver and gold
+docker compose up -d --build   # db -> etl (bronze, silver, gold) -> viz
 ```
 
-A full Gen 4 run takes about 2 minutes (~1,900 cards, ~2,000 HTTP requests).
+Then open http://localhost:8501. Compose starts the services in order: Postgres first, then the
+ETL once Postgres is healthy, then the dashboard once the ETL **has finished successfully**. If any
+stage fails, the ETL exits with an error and the dashboard is not started; see why with
+`docker compose logs etl`.
+
+A full Gen 4 run takes about 2 minutes (~2,200 cards, ~2,300 HTTP requests). Running it again on
+the same day only takes seconds: Pokémon already extracted today are skipped.
+
+Prices are a daily snapshot, not live: the dashboard shows the latest day the ETL ran. Run it once
+a day to build up the price history.
 
 ### Other ways to run it
 
 ```bash
+docker compose run --rm etl                               # only the pipeline (e.g. the daily update)
+docker compose up -d --no-deps viz                        # only the dashboard, with the data already loaded
 docker compose run --rm -e DEX_RANGE=445 etl              # a single Pokémon (quick test)
 docker compose run --rm -e DEX_RANGE=1-493 etl            # Gen 1–4
 docker compose run --rm etl --force                       # re-fetch everything for today
@@ -215,7 +225,7 @@ ORDER BY total_eur DESC LIMIT 10;
 ## Dashboard (viz)
 
 ```bash
-docker compose up -d viz      # starts db + dashboard, then open http://localhost:8501
+docker compose up -d viz      # runs the ETL, then starts the dashboard at http://localhost:8501
 docker compose logs -f viz    # see its logs
 docker compose stop viz       # stop it
 ```
