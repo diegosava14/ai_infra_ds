@@ -74,3 +74,61 @@ def cards_of(dex_id: int) -> pd.DataFrame:
         """,
         (dex_id,),
     )
+
+
+# --------------------------------------------------------------------------- #
+# Pokémon stock market (gold.price_evolution)
+# --------------------------------------------------------------------------- #
+# What a card's price today is compared with. Cardmarket's own 30- and 7-day averages
+# work from the first run; the previous day we have needs at least two runs per card.
+# The keys map to fixed column names, so no user text ever reaches the SQL.
+BASES = {
+    "30-day average": "pct_vs_avg30",
+    "7-day average": "pct_vs_avg7",
+}
+
+# Rankings leave out cards where a few odd sales distort the price (is_outlier) and
+# very cheap cards, where a few cents already look like a huge percentage.
+_MARKET = """
+    FROM gold.price_evolution
+    WHERE price_date = (SELECT max(price_date) FROM gold.price_evolution)
+      AND NOT is_outlier
+      AND price_eur >= %s
+      AND {pct} IS NOT NULL
+"""
+
+
+def market_summary(basis: str, min_price: float) -> pd.Series:
+    """How the whole market moved: cards up / down / flat and the median change."""
+    pct = BASES[basis]
+    df = query(
+        f"""
+        SELECT max(price_date)                                         AS price_date,
+               count(*)                                                AS cards,
+               count(*) FILTER (WHERE {pct} > 0)                       AS up,
+               count(*) FILTER (WHERE {pct} < 0)                       AS down,
+               percentile_cont(0.5) WITHIN GROUP (ORDER BY {pct})::float8 AS median_pct
+        {_MARKET.format(pct=pct)}
+        """,
+        (min_price,),
+    )
+    return df.iloc[0]
+
+
+def movers(basis: str, min_price: float, n: int, rising: bool) -> pd.DataFrame:
+    """The n cards whose price rose (or fell) the most against the chosen basis."""
+    pct = BASES[basis]
+    avg = {"pct_vs_avg30": "avg30_eur", "pct_vs_avg7": "avg7_eur"}[pct]
+    order = "DESC" if rising else "ASC"
+    return query(
+        f"""
+        SELECT card_id, name, set_name, rarity, image_url,
+               price_eur::float8 AS price_eur,
+               {avg}::float8     AS reference_eur,
+               {pct}::float8     AS pct
+        {_MARKET.format(pct=pct)}
+        ORDER BY {pct} {order}, card_id
+        LIMIT %s
+        """,
+        (min_price, n),
+    )

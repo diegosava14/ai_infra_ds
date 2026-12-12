@@ -43,7 +43,9 @@ def show(value) -> str:
     return "–" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value)
 
 
-tab_explorer, tab_prices, tab_ml = st.tabs(["Card explorer", "Price evolution", "Predictions"])
+tab_explorer, tab_market, tab_prices, tab_ml = st.tabs(
+    ["Card explorer", "Pokémon stock market", "Price evolution", "Predictions"]
+)
 
 # --------------------------------------------------------------------------- #
 # Card explorer (gold.cards)
@@ -115,10 +117,89 @@ with tab_explorer:
                 )
 
 # --------------------------------------------------------------------------- #
+# Pokémon stock market (gold.price_evolution): which cards are rising or falling?
+# --------------------------------------------------------------------------- #
+UP, DOWN = ("#3e5c3b", "#e4e8dc"), ("#a8743f", "#f6ead6")  # text, background (palette)
+
+
+def pct_badge(pct: float) -> str:
+    """A coloured ▲/▼ percentage, like a stock ticker."""
+    fg, bg = UP if pct >= 0 else DOWN
+    arrow = "▲" if pct >= 0 else "▼"
+    return (
+        f"<span style='color:{fg};background:{bg};padding:0.15rem 0.5rem;"
+        f"border-radius:0.5rem;font-weight:700;white-space:nowrap'>{arrow} {abs(pct):.1f}%</span>"
+    )
+
+
+def mover_row(rank: int, card) -> None:
+    """One line of a ranking: thumbnail, card, price now vs reference, change."""
+    with st.container(border=True):
+        img, text, change = st.columns([1, 4, 2], vertical_alignment="center")
+        if pd.notna(card.image_url):
+            # small image for the list: same TCGdex card, low-quality WebP
+            img.image(card.image_url.replace("/high.png", "/low.webp"), width="stretch")
+        text.markdown(
+            f"**{rank}. {card['name']}**  \n"
+            f"<span style='opacity:0.7;font-size:0.85rem'>{card.set_name} · {show(card.rarity)}</span>",
+            unsafe_allow_html=True,
+        )
+        change.markdown(
+            f"<div style='text-align:right'>{pct_badge(card.pct)}<br>"
+            f"<span style='font-size:0.95rem;font-weight:600'>{card.price_eur:.2f} €</span>"
+            f"<span style='opacity:0.6;font-size:0.8rem'> vs {card.reference_eur:.2f} €</span></div>",
+            unsafe_allow_html=True,
+        )
+
+
+with tab_market:
+    st.markdown("#### Which cards are rising or falling?")
+    st.caption(
+        "Today's Cardmarket price (trend, EUR) against the card's own average on Cardmarket. "
+        "The averages come with every snapshot, so this works without waiting for days of history."
+    )
+
+    c_basis, c_min, c_n = st.columns([2, 2, 1])
+    basis = c_basis.radio("Compare with", list(db.BASES), horizontal=True)
+    min_price = c_min.select_slider(
+        "Only cards worth at least",
+        options=[0.5, 1, 2, 5, 10, 20, 50],
+        value=1,
+        format_func=lambda v: f"{v:g} €",
+        help="Cheap cards jump a lot in % for a few cents, so they are left out of the rankings.",
+    )
+    n = c_n.selectbox("Show", [5, 10, 20], index=1, format_func=lambda v: f"Top {v}")
+
+    summary = db.market_summary(basis, min_price)
+    if not summary.cards:
+        st.info("No priced cards match these filters.")
+    else:
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Prices on", str(summary.price_date))
+        m2.metric("Cards rising", f"▲ {summary.up}", f"{summary.up / summary.cards:.0%} of {summary.cards}", delta_color="off", delta_arrow="off")
+        m3.metric("Cards falling", f"▼ {summary.down}", f"{summary.down / summary.cards:.0%} of {summary.cards}", delta_color="off", delta_arrow="off")
+        m4.metric("Median change", f"{summary.median_pct:+.1f}%", f"vs {basis}", delta_color="off", delta_arrow="off")
+
+        col_up, col_down = st.columns(2, gap="large")
+        with col_up:
+            st.markdown("##### ▲ Top risers")
+            for rank, (_, card) in enumerate(db.movers(basis, min_price, n, rising=True).iterrows(), 1):
+                mover_row(rank, card)
+        with col_down:
+            st.markdown("##### ▼ Top fallers")
+            for rank, (_, card) in enumerate(db.movers(basis, min_price, n, rising=False).iterrows(), 1):
+                mover_row(rank, card)
+
+        st.caption(
+            "Left out: cards flagged as outliers in gold (price more than double or less than half "
+            "its 7-day average, usually a few odd sales) and cards below the minimum price."
+        )
+
+# --------------------------------------------------------------------------- #
 # Next: price evolution (gold.price_evolution) and model output
 # --------------------------------------------------------------------------- #
 with tab_prices:
-    st.info("Coming next: price of a card over time, and the cards that rise or fall the most.")
+    st.info("Coming next: price of a card over time.")
 
 with tab_ml:
     st.info("Coming next: the type classifier's results, once the model writes them to the database.")

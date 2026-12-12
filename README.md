@@ -10,7 +10,7 @@ and loads it into PostgreSQL using a
 | **Bronze** | ✅ Done | Extracts raw card data from the API, saves it as JSON files and loads it unchanged into Postgres |
 | **Silver** | ✅ Done | Turns the raw JSON into clean tables joined by ids: Pokémon, sets, cards, card ↔ Pokémon, prices per day |
 | **Gold** | ✅ Done | Three general-purpose materialized views that the dashboard and the model read: cards, price evolution, value per Pokémon |
-| **Viz** | 🚧 In progress | Streamlit dashboard at http://localhost:8501, reads only gold. Card explorer done |
+| **Viz** | 🚧 In progress | Streamlit dashboard at http://localhost:8501, reads only gold. Card explorer and stock market done |
 
 ## Architecture
 
@@ -226,11 +226,15 @@ queries are in [`viz/src/db.py`](viz/src/db.py); [`viz/src/app.py`](viz/src/app.
 | Tab | Source | Status |
 |---|---|---|
 | Card explorer | `gold.cards` | ✅ search a Gen 4 Pokémon, list its cards (most expensive first), click one to see the card image, its prices in EUR and USD and its details |
+| Pokémon stock market | `gold.price_evolution` | ✅ top risers and fallers of the latest snapshot: today's Cardmarket price against its 30- or 7-day average, with how many cards rose or fell and the median change |
 | Price evolution | `gold.price_evolution` | ⏳ to do |
 | Predictions | model output | ⏳ to do: the model doesn't write to the database yet |
 
 - **Search:** a select box you can type in, so it works as a search bar and only offers
   Pokémon that have cards (all 107 Gen 4 Pokémon, #387–493, have at least one).
+- **Stock market:** it compares with Cardmarket's own averages (`pct_vs_avg30`, `pct_vs_avg7`), which
+  come with every snapshot, so it works from the first run. Cards flagged `is_outlier` and cards
+  below a minimum price (1 € by default) are left out, as a few cents look like a huge % on cheap cards.
 - **Images** are loaded by the browser straight from TCGdex (`image_url` in gold); about 4% of
   cards have none and show a notice instead.
 - **Cache:** query results are kept for 5 minutes; *Refresh data* in the sidebar clears them.
