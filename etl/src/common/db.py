@@ -17,6 +17,9 @@ def connect(settings: Settings) -> psycopg.Connection:
         password=settings.pg_password,
         dbname=settings.pg_db,
         connect_timeout=10,
+        # Schema changes wait for anyone reading the table (dashboard, DBeaver...):
+        # fail with a clear error after 30s instead of hanging forever.
+        options="-c lock_timeout=30s",
     )
 
 

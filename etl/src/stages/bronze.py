@@ -13,6 +13,9 @@ Load (into Postgres, schema in database/bronze.sql):
   5. replace that run date's rows in bronze.raw_cards (one row per card per file)
   6. add the run date's manifests to bronze.extraction_runs
 
+Then (stages/pokedex.py):
+  7. fetch PokéAPI species for Pokédex numbers not yet in bronze.raw_pokemon
+
 Bronze is append-only: every run date gets its own folder and older folders are
 never touched (that is how the price history builds up). Rerunning on the same
 day resumes: Pokémon whose file already exists are skipped, unless force=True.
@@ -32,6 +35,7 @@ from psycopg.types.json import Jsonb
 from clients.tcgdex import TCGdexClient
 from common import db
 from common.config import Settings
+from stages import pokedex
 
 log = logging.getLogger("bronze")
 
@@ -257,4 +261,5 @@ def run(settings: Settings, run_date: str, force: bool = False) -> dict:
     """Bronze = extract (API -> files) + load (files -> bronze tables)."""
     summary = extract(settings, run_date, force=force)
     summary.update(load(settings, run_date))
+    summary.update(pokedex.run(settings))  # names for the Pokédex numbers (PokéAPI)
     return summary

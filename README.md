@@ -1,23 +1,25 @@
 # Artificial intelligence infrastructures and data management
 
 Pokémon TCG ETL: a Dockerised pipeline that pulls Pokémon trading card data and prices
-from the [TCGdex API](https://tcgdex.dev) and loads it into PostgreSQL using a
+from the [TCGdex API](https://tcgdex.dev) (plus Pokémon names from [PokéAPI](https://pokeapi.co))
+and loads it into PostgreSQL using a
 **medallion architecture** (bronze → silver → gold).
 
 | Stage | Status | What it does |
 |---|---|---|
 | **Bronze** | ✅ Done | Extracts raw card data from the API, saves it as JSON files and loads it unchanged into Postgres |
-| **Silver** | ⏳ Placeholder | Will clean, type and normalise the data (cards, prices per date) |
-| **Gold** | ⏳ Placeholder | Will build analytics tables (price evolution, top movers, USD vs EUR) |
-| **Viz** | 🚧 Skeleton | Streamlit dashboard at http://localhost:8501, reads the tables above |
+| **Silver** | ✅ Done | Turns the raw JSON into clean tables joined by ids: Pokémon, sets, cards, card ↔ Pokémon, prices per day |
+| **Gold** | ✅ Done | Three general-purpose materialized views that the dashboard and the model read: cards, price evolution, value per Pokémon |
+| **Viz** | 🚧 Skeleton | Streamlit dashboard at http://localhost:8501. Being moved to read only from gold |
 
 ## Architecture
 
 ```
                  ┌──────────────────────── etl container ────────────────────────┐
 TCGdex API  ──►  │  bronze: extract ──► data/bronze/<date>/*.json ──► load       │ ──►  db container
-(REST, JSON)     │  silver: (todo)                                               │      (PostgreSQL 16)
-                 │  gold:   (todo)                                               │      schemas: bronze, …
+PokéAPI     ──►  │          + Pokédex names (only missing numbers)               │      (PostgreSQL 16)
+(REST, JSON)     │  silver: SQL inside Postgres (bronze tables ──► silver)       │      schemas: bronze,
+                 │  gold:   materialized views (silver ──► gold)                 │      silver, gold
                  └───────────────────────────────────────────────────────────────┘
 ```
 
@@ -31,6 +33,7 @@ TCGdex API  ──►  │  bronze: extract ──► data/bronze/<date>/*.json 
 - **API:** TCGdex, `https://api.tcgdex.net/v2/en`. Free, no API key needed.
 - **Scope:** every card of **Generation 4 Pokémon** (National Pokédex #387–493), configurable via `DEX_RANGE`.
 - **No filtering in bronze:** every card the API returns is kept, including cards without prices (e.g. TCG Pocket, a digital game). Silver will decide which cards to use.
+- **Pokémon names:** TCGdex only gives Pokédex numbers (`dexId`), so names come from PokéAPI's `pokemon-species` endpoint.
 - **Prices:** each card includes its **current** TCGPlayer (USD) and Cardmarket (EUR) prices. The API keeps no history, so the ETL is meant to run **once a day**. Each run is stored as a separate snapshot, and the history builds up from those.
 
 ## Requirements
@@ -56,7 +59,7 @@ From the repository root:
 
 ```bash
 docker compose build          # needed the first time and after code changes
-docker compose run --rm etl   # extract Gen 4 + load into Postgres
+docker compose run --rm etl   # the whole pipeline: bronze, silver and gold
 ```
 
 A full Gen 4 run takes about 2 minutes (~1,900 cards, ~2,000 HTTP requests).
@@ -67,7 +70,8 @@ A full Gen 4 run takes about 2 minutes (~1,900 cards, ~2,000 HTTP requests).
 docker compose run --rm -e DEX_RANGE=445 etl              # a single Pokémon (quick test)
 docker compose run --rm -e DEX_RANGE=1-493 etl            # Gen 1–4
 docker compose run --rm etl --force                       # re-fetch everything for today
-docker compose run --rm etl --stages bronze,silver,gold   # run all stages
+docker compose run --rm etl --stages bronze               # bronze only
+docker compose run --rm etl --stages silver,gold          # rebuild from what bronze already has, no API calls
 ```
 
 ### Stopping
@@ -126,6 +130,11 @@ The schema is in [`database/bronze.sql`](database/bronze.sql). The ETL applies i
 |---|---|---|
 | `bronze.raw_cards` | one row per card, per Pokémon, per day | `run_date`, `dex_id`, `card_id`, `fetched_at`, `payload` (JSONB), `source_file`, `loaded_at` |
 | `bronze.extraction_runs` | one row per ETL run | duration, counts, HTTP requests and the full manifest (JSONB) |
+| `bronze.raw_pokemon` | one row per Pokédex number seen in any card | the PokéAPI `pokemon-species` response (JSONB) |
+
+After loading, bronze asks PokéAPI only for the Pokédex numbers not yet in `bronze.raw_pokemon`
+(about 112 requests the first time, almost none afterwards). A failed number is logged and retried
+on the next run; it never stops the ETL.
 
 Loading a day replaces that day's rows in a single transaction, so reloading never creates duplicates.
 
@@ -134,6 +143,74 @@ Loading a day replaces that day's rows in a single transaction, so reloading nev
 - **Same day:** Pokémon already extracted are skipped (resume after a crash). `--force` re-fetches them.
 - **New day:** a new folder and new rows are created. Older days are never modified.
 - **Duplicates:** cards featuring two Pokémon (e.g. Tag Team cards) appear once per Pokémon in bronze. Silver will de-duplicate them.
+
+## Silver stage
+
+Silver turns the raw JSON into clean, typed tables. The whole transformation is SQL that runs
+inside Postgres ([`database/silver_transform.sql`](database/silver_transform.sql)); Python only
+starts it. Tables are defined in [`database/silver.sql`](database/silver.sql) and are joined by
+ids, never by name. A diagram is in [`docs/silver-diagram.html`](docs/silver-diagram.html) and
+the design in [`docs/superpowers/specs/`](docs/superpowers/specs/).
+
+| Table | Grain | Contents | Refresh |
+|---|---|---|---|
+| `silver.pokemon` | Pokédex number | English name from PokéAPI (NULL until fetched) | every number seen in any card, including other generations on shared cards |
+| `silver.sets` | collection | name, card counts, `first_seen` | new collections only |
+| `silver.cards` | card | name, set, rarity, HP, types, stage, `has_price`, `first_seen`, `last_seen` | new cards inserted; existing ones only update `has_price` and the dates |
+| `silver.card_pokemon` | card + Pokémon | which Pokémon a card shows (a Tag Team card has two rows) | with each new card |
+| `silver.card_prices` | card + day + market + variant | Cardmarket (EUR): low, trend, avg1, avg7, avg30 · TCGPlayer (USD): low, mid, high, market_price | every run |
+
+- **Cards without price** are kept, with `has_price = false` (e.g. TCG Pocket cards).
+- **Duplicates:** a card that shows two Pokémon appears twice in bronze but once in `silver.cards`.
+- **Which days:** today, plus any bronze day silver has not processed yet. `--force` reprocesses every day.
+- **Reruns:** a day's prices are replaced, never appended twice. Everything runs in one transaction.
+- **Not in silver:** attacks, weaknesses, resistances and retreat cost; they stay in bronze's JSON.
+
+## Gold stage
+
+Gold is what the dashboard and the model read, so they never need silver or bronze tables for prices.
+Instead of one table per chart there are three general-purpose **materialized views**, defined in
+[`database/gold.sql`](database/gold.sql): a new chart is a filter, a sort or a `GROUP BY` over one of them.
+
+| View | Grain | Use it for |
+|---|---|---|
+| `gold.cards` | card (priced or not) | galleries with images, search, comparing rarities, types or sets, features for a model |
+| `gold.price_evolution` | card + day | price over time, biggest movers, USD vs EUR |
+| `gold.pokemon_value` | Pokémon + day | most valuable Pokémon and how they change |
+
+- **Why materialized views:** their rows are computed once per ETL run and stored, so the dashboard reads them fast however long the price history gets. Each run rebuilds them from silver in one transaction (that is the refresh), so readers never see a half-built gold, a change to `gold.sql` is picked up on the next run, and a unique index on each view enforces its grain.
+- **Freshness:** gold only changes when the gold stage runs. After changing silver by hand or running `--stages silver`, run `--stages gold` too.
+- **Reference price:** `price_eur` is Cardmarket's `trend` (normal variant). `price_usd` is TCGPlayer's market price for the cheapest variant. Each stays in its own currency; nothing is converted.
+- **Changes (%):** `pct_vs_prev` compares with the previous day *we have* (`prev_date`), which may not be yesterday. `pct_vs_avg7` and `pct_vs_avg30` compare with Cardmarket's own averages, so they work from the first day.
+- **Outliers:** `is_outlier` is true when the price is more than double or less than half its 7-day average (a few odd sales distort it, about 4% of cards). Filter them out of rankings.
+- **Tag Team cards** count for each of their Pokémon in `gold.pokemon_value`, so don't add that view up across Pokémon.
+- **Sets:** we only have Gen 4 Pokémon, around 10% of a typical set, so a sum per set is not the value of the set.
+
+Recipes:
+
+```sql
+-- price of one card over time
+SELECT price_date, price_eur, price_usd FROM gold.price_evolution
+WHERE card_id = 'sm10-120' ORDER BY price_date;
+
+-- biggest risers on the latest day
+SELECT name, set_name, price_eur, pct_vs_prev FROM gold.price_evolution
+WHERE price_date = (SELECT max(price_date) FROM gold.price_evolution)
+  AND NOT is_outlier AND price_eur >= 1 AND pct_vs_prev IS NOT NULL
+ORDER BY pct_vs_prev DESC LIMIT 10;
+
+-- typical price by rarity
+SELECT rarity, count(*), percentile_cont(0.5) WITHIN GROUP (ORDER BY price_eur) AS median_eur
+FROM gold.cards WHERE price_eur IS NOT NULL GROUP BY rarity ORDER BY median_eur DESC;
+
+-- price by energy type (types is an array: unnest it)
+SELECT type, round(avg(price_eur), 2) FROM gold.cards, unnest(types) AS type GROUP BY type ORDER BY 2 DESC;
+
+-- most valuable Pokémon on the latest day
+SELECT pokemon, total_eur, median_eur FROM gold.pokemon_value
+WHERE price_date = (SELECT max(price_date) FROM gold.pokemon_value)
+ORDER BY total_eur DESC LIMIT 10;
+```
 
 ## Dashboard (viz)
 
@@ -148,12 +225,13 @@ Tabs:
 | Tab | Source | Status |
 |---|---|---|
 | Pipeline | `bronze.extraction_runs` | ✅ ETL runs, cards and failures |
-| Cards | `bronze.raw_cards` (latest snapshot) | ✅ search by name, TCGPlayer holofoil price. Will move to silver |
-| Price evolution | `gold.price_evolution` | ⏳ placeholder until gold exists |
-| Predictions | `ml.predictions` | ⏳ placeholder until the ML container exists |
+| Cards | `bronze.raw_cards` (latest snapshot) | ✅ search by name, TCGPlayer holofoil price. Will move to `gold.cards` |
+| Price evolution | `gold.price_evolution` | ⏳ to do (gold is ready) |
+| Predictions | `ml.predictions` (provisional name) | ⏳ to do: the model doesn't write to the database yet |
 
-Tabs whose table doesn't exist yet show a message instead of failing. The table
-names for gold and ML are provisional and must match what those stages create.
+Tabs whose table doesn't exist yet show a message instead of failing. The dashboard
+will read only from gold, as the medallion architecture requires; the bronze tabs are
+from the first skeleton and will be replaced.
 
 For development without rebuilding the image (with the db container up):
 
@@ -193,6 +271,24 @@ WHERE dex_id = 448
 ORDER BY usd DESC NULLS LAST
 LIMIT 5;
 
+-- Lucario's cards with their set and today's prices (silver)
+SELECT c.name, s.name AS set, pr.market, pr.variant, pr.currency, pr.trend, pr.market_price
+FROM silver.pokemon p
+JOIN silver.card_pokemon cp ON cp.dex_id  = p.dex_id
+JOIN silver.cards c         ON c.card_id  = cp.card_id
+JOIN silver.sets s          ON s.set_id   = c.set_id
+JOIN silver.card_prices pr  ON pr.card_id = c.card_id
+WHERE p.name = 'Lucario' AND pr.price_date = CURRENT_DATE;
+
+-- the 10 most valuable cards by Cardmarket trend (EUR) on the latest day (silver)
+SELECT c.card_id, c.name, pr.trend
+FROM silver.card_prices pr
+JOIN silver.cards c USING (card_id)
+WHERE pr.market = 'cardmarket' AND pr.variant = 'normal'
+  AND pr.price_date = (SELECT max(price_date) FROM silver.card_prices)
+ORDER BY pr.trend DESC
+LIMIT 10;
+
 -- run history
 SELECT started_at, dex_range, duration_seconds, cards_fetched, pokemon_failed
 FROM bronze.extraction_runs
@@ -203,26 +299,32 @@ ORDER BY started_at;
 
 ```
 .
-├── docker-compose.yml        # etl + db services, pgdata volume
+├── docker-compose.yml        # etl + db + viz services, pgdata volume
 ├── .env.example              # configuration template
 ├── database/
-│   └── bronze.sql            # bronze schema (silver.sql, gold.sql to come)
+│   ├── bronze.sql            # bronze schema
+│   ├── silver.sql            # silver schema
+│   ├── silver_transform.sql  # bronze -> silver, SQL run inside Postgres
+│   └── gold.sql              # gold materialized views, built only from silver
 ├── etl/
 │   ├── Dockerfile            # installs dependencies with uv from uv.lock
-│   ├── pyproject.toml        # dependencies: requests, psycopg
+│   ├── pyproject.toml        # dependencies: requests, psycopg (dev: pytest)
 │   ├── uv.lock               # exact pinned versions of every package
 │   ├── .python-version       # 3.12 (same as the image)
-│   └── src/
-│       ├── etl.py            # entry point: runs the stages in order (--stages, --force)
-│       ├── clients/
-│       │   └── tcgdex.py     # TCGdex API client: retries, delay, pagination
-│       ├── common/
-│       │   ├── config.py     # settings from environment variables
-│       │   └── db.py         # Postgres connection + schema application
-│       └── stages/
-│           ├── bronze.py     # extract (API → files) + load (files → bronze tables)
-│           ├── silver.py     # placeholder
-│           └── gold.py       # placeholder
+│   ├── src/
+│   │   ├── etl.py            # entry point: runs the stages in order (--stages, --force)
+│   │   ├── clients/
+│   │   │   ├── tcgdex.py     # TCGdex API client: retries, delay, pagination
+│   │   │   └── pokeapi.py    # PokéAPI client: Pokémon names by Pokédex number
+│   │   ├── common/
+│   │   │   ├── config.py     # settings from environment variables
+│   │   │   └── db.py         # Postgres connection + schema application
+│   │   └── stages/
+│   │       ├── bronze.py     # extract (API → files) + load (files → bronze tables)
+│   │       ├── pokedex.py    # bronze follow-up: PokéAPI species for new Pokédex numbers
+│   │       ├── silver.py     # runs database/silver_transform.sql in one transaction
+│   │       └── gold.py       # rebuilds the gold materialized views and checks their keys
+│   └── tests/                # pytest, against a throwaway tcg_test database
 ├── viz/
 │   ├── Dockerfile            # Streamlit on port 8501, dependencies with uv from uv.lock
 │   ├── pyproject.toml        # dependencies: streamlit, psycopg, pandas
@@ -230,14 +332,31 @@ ORDER BY started_at;
 │   └── src/
 │       ├── app.py            # dashboard: one tab per pipeline stage
 │       └── db.py             # read-only queries (cached 5 min)
+├── docs/                     # design docs and the silver diagram
 └── data/                     # bronze output (git-ignored)
 ```
 
+## Tests
+
+The tests need the database container and [uv](https://docs.astral.sh/uv/). They use their own
+database, `tcg_test`, so your data is never touched.
+
+```bash
+docker compose up -d db
+cd etl
+uv run pytest
+```
+
+| File | Stage | What it checks |
+|---|---|---|
+| `test_bronze.py` | Bronze (TCGdex) | Pagination, retry settings, raw payload saved unchanged, failed cards, same-day resume, idempotent load |
+| `test_pokedex.py` | Bronze (PokéAPI) | Only missing species fetched, failures retried later, stop when PokéAPI is down |
+| `test_silver.py` | Silver | De-duplication, price reshaping, typing, images, idempotent reruns |
+| `test_gold.py` | Gold | Price rules, outliers, latest prices, per-Pokémon values, one row per key |
+| `test_db.py` | Database | Lock timeout setting |
+
+No test calls the real APIs: the HTTP layer is replaced by fake responses.
+
 ## Next steps
 
-- **Silver:**
-  - `silver.cards`, one row per card with typed attributes;
-  - `silver.card_prices`, one row per card, market, variant and date;
-  - child tables for types, attacks and weaknesses.
-- **Gold:** price evolution per card and per set, top movers, USD vs EUR comparison.
 - **Scheduling:** run the ETL daily to build the price history.
