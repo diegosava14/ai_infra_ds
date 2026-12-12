@@ -10,7 +10,7 @@ and loads it into PostgreSQL using a
 | **Bronze** | ✅ Done | Extracts raw card data from the API, saves it as JSON files and loads it unchanged into Postgres |
 | **Silver** | ✅ Done | Turns the raw JSON into clean tables joined by ids: Pokémon, sets, cards, card ↔ Pokémon, prices per day |
 | **Gold** | ✅ Done | Three general-purpose materialized views that the dashboard and the model read: cards, price evolution, value per Pokémon |
-| **Viz** | 🚧 Skeleton | Streamlit dashboard at http://localhost:8501. Being moved to read only from gold |
+| **Viz** | 🚧 In progress | Streamlit dashboard at http://localhost:8501, reads only gold. Card explorer done |
 
 ## Architecture
 
@@ -220,18 +220,21 @@ docker compose logs -f viz    # see its logs
 docker compose stop viz       # stop it
 ```
 
-Tabs:
+The dashboard reads **only from gold**, as the medallion architecture requires. All its
+queries are in [`viz/src/db.py`](viz/src/db.py); [`viz/src/app.py`](viz/src/app.py) only draws.
 
 | Tab | Source | Status |
 |---|---|---|
-| Pipeline | `bronze.extraction_runs` | ✅ ETL runs, cards and failures |
-| Cards | `bronze.raw_cards` (latest snapshot) | ✅ search by name, TCGPlayer holofoil price. Will move to `gold.cards` |
-| Price evolution | `gold.price_evolution` | ⏳ to do (gold is ready) |
-| Predictions | `ml.predictions` (provisional name) | ⏳ to do: the model doesn't write to the database yet |
+| Card explorer | `gold.cards` | ✅ search a Gen 4 Pokémon, list its cards (most expensive first), click one to see the card image, its prices in EUR and USD and its details |
+| Price evolution | `gold.price_evolution` | ⏳ to do |
+| Predictions | model output | ⏳ to do: the model doesn't write to the database yet |
 
-Tabs whose table doesn't exist yet show a message instead of failing. The dashboard
-will read only from gold, as the medallion architecture requires; the bronze tabs are
-from the first skeleton and will be replaced.
+- **Search:** a select box you can type in, so it works as a search bar and only offers
+  Pokémon that have cards (all 107 Gen 4 Pokémon, #387–493, have at least one).
+- **Images** are loaded by the browser straight from TCGdex (`image_url` in gold); about 4% of
+  cards have none and show a notice instead.
+- **Cache:** query results are kept for 5 minutes; *Refresh data* in the sidebar clears them.
+- **Theme:** colours are set in [`viz/.streamlit/config.toml`](viz/.streamlit/config.toml) (forest palette, also used for charts).
 
 For development without rebuilding the image (with the db container up):
 
@@ -329,9 +332,10 @@ ORDER BY started_at;
 │   ├── Dockerfile            # Streamlit on port 8501, dependencies with uv from uv.lock
 │   ├── pyproject.toml        # dependencies: streamlit, psycopg, pandas
 │   ├── uv.lock
+│   ├── .streamlit/config.toml # theme (project colour palette) and server settings
 │   └── src/
-│       ├── app.py            # dashboard: one tab per pipeline stage
-│       └── db.py             # read-only queries (cached 5 min)
+│       ├── app.py            # dashboard layout (card explorer, …)
+│       └── db.py             # read-only queries on gold (cached 5 min)
 ├── docs/                     # design docs and the silver diagram
 └── data/                     # bronze output (git-ignored)
 ```

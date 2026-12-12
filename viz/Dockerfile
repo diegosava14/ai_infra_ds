@@ -17,16 +17,16 @@ RUN uv sync --frozen --no-dev --no-install-project
 ENV PATH="/app/.venv/bin:$PATH"
 
 COPY src/ ./src/
+# Theme and server settings. Streamlit reads .streamlit/ from the folder it runs in,
+# so it runs from /app (the same as `cd viz && uv run streamlit run src/app.py` locally).
+COPY .streamlit/ ./.streamlit/
 
 # Run as a non-root user
 RUN useradd --create-home --uid 1000 viz
 USER viz
 
-WORKDIR /app/src
 EXPOSE 8501
 
 # Long-running service (unlike etl, which runs once and exits).
-# 0.0.0.0 so the port published by Compose reaches it; headless: no "open browser" prompt.
-ENTRYPOINT ["streamlit", "run", "app.py", \
-            "--server.address=0.0.0.0", "--server.port=8501", "--server.headless=true", \
-            "--browser.gatherUsageStats=false"]
+# 0.0.0.0 so the port published by Compose reaches it (headless etc. are in .streamlit/config.toml).
+ENTRYPOINT ["streamlit", "run", "src/app.py", "--server.address=0.0.0.0", "--server.port=8501"]

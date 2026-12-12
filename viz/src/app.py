@@ -1,31 +1,34 @@
-"""Pokémon TCG dashboard (Streamlit).
+"""Pokémon TCG dashboard (Streamlit). Reads only from the gold layer.
 
-Skeleton: one tab per part of the pipeline. Tabs whose source tables don't
-exist yet (gold, ML) show a placeholder until the other containers create them.
+Card explorer: search a Gen 4 Pokémon, list its cards, click one to see it.
 
 Run locally (with the db container up):  cd viz && uv run streamlit run src/app.py
 """
 
+import pandas as pd
 import psycopg
 import streamlit as st
 
 import db
 
-st.set_page_config(page_title="Pokémon TCG prices", page_icon="🃏", layout="wide")
+st.set_page_config(
+    page_title="Pokémon TCG prices", page_icon="🃏", layout="wide", initial_sidebar_state="collapsed"
+)
 st.title("Pokémon TCG prices")
-st.caption("Gen 4 cards and prices from TCGdex · bronze → silver → gold → ML")
+st.caption("Generation 4 Pokémon cards and their prices · data from TCGdex and PokéAPI")
 
 # --------------------------------------------------------------------------- #
-# Connection check: fail with a clear message instead of a stack trace
+# Checks: fail with a clear message instead of a stack trace
 # --------------------------------------------------------------------------- #
 try:
     db.query("SELECT 1")
 except psycopg.OperationalError as exc:
-    st.error(
-        "Can't connect to Postgres. Is the `db` container running? "
-        "(`docker compose up -d db`)"
-    )
+    st.error("Can't connect to Postgres. Is the `db` container running? (`docker compose up -d db`)")
     st.code(str(exc))
+    st.stop()
+
+if not db.table_exists("gold.cards"):
+    st.info("The gold layer is empty. Run the pipeline first: `docker compose run --rm etl`")
     st.stop()
 
 with st.sidebar:
@@ -35,81 +38,87 @@ with st.sidebar:
         st.cache_data.clear()
         st.rerun()
 
-tab_pipeline, tab_cards, tab_prices, tab_ml = st.tabs(
-    ["Pipeline", "Cards", "Price evolution", "Predictions"]
-)
+def show(value) -> str:
+    """A cell for display: '–' when missing (None or NaN; NaN is truthy, so `or` misses it)."""
+    return "–" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value)
+
+
+tab_explorer, tab_prices, tab_ml = st.tabs(["Card explorer", "Price evolution", "Predictions"])
 
 # --------------------------------------------------------------------------- #
-# Pipeline: monitoring of the ETL runs (bronze.extraction_runs)
+# Card explorer (gold.cards)
 # --------------------------------------------------------------------------- #
-with tab_pipeline:
-    if not db.table_exists("bronze.extraction_runs"):
-        st.info("No ETL runs yet. Run `docker compose run --rm etl` first.")
+with tab_explorer:
+    pokemon = db.gen4_pokemon()
+    labels = {
+        row.dex_id: f"#{row.dex_id} {row.pokemon}  ·  {row.n_cards} cards"
+        for row in pokemon.itertuples()
+    }
+    # A selectbox you can type in: it works as a search bar and only offers Pokémon that exist
+    dex_id = st.selectbox(
+        "Search a Pokémon",
+        options=list(labels),
+        format_func=labels.get,
+        index=None,
+        placeholder="Type a name, e.g. Garchomp or Lucario",
+    )
+
+    if dex_id is None:
+        st.caption(f"{len(pokemon)} Generation 4 Pokémon with cards")
     else:
-        runs = db.query(
-            """
-            SELECT started_at, run_date, dex_range, duration_seconds,
-                   pokemon_written, pokemon_failed, cards_fetched, http_requests
-            FROM bronze.extraction_runs
-            ORDER BY started_at DESC
-            """
-        )
-        last = runs.iloc[0] if len(runs) else None
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("ETL runs", len(runs))
-        c2.metric("Snapshots (days)", runs["run_date"].nunique())
-        c3.metric("Cards in last run", int(last["cards_fetched"]) if last is not None else 0)
-        c4.metric("Failures in last run", int(last["pokemon_failed"]) if last is not None else 0)
-        st.dataframe(runs, hide_index=True, width="stretch")
+        cards = db.cards_of(dex_id)
+        # list | card image | card details, so everything fits on a laptop screen
+        col_list, col_img, col_info = st.columns([6, 3, 2], gap="medium")
+
+        with col_list:
+            st.caption(f"{len(cards)} cards, most expensive first · click a row to see the card")
+            event = st.dataframe(
+                cards,
+                key=f"cards_{dex_id}",  # new Pokémon -> new table -> no stale selection
+                on_select="rerun",
+                selection_mode="single-row",
+                hide_index=True,
+                width="stretch",
+                height=560,
+                column_order=["name", "set_name", "rarity", "price_eur", "price_usd"],
+                column_config={
+                    "name": st.column_config.TextColumn("Card", width="medium"),
+                    "set_name": st.column_config.TextColumn("Set", width="medium"),
+                    "rarity": st.column_config.TextColumn("Rarity", width="small"),
+                    "price_eur": st.column_config.NumberColumn("EUR", format="%.2f €", width="small"),
+                    "price_usd": st.column_config.NumberColumn("USD", format="$%.2f", width="small"),
+                },
+            )
+
+        rows = event.selection.rows
+        if not rows:
+            col_img.info("Click a card in the list to see it here.")
+        else:
+            card = cards.iloc[rows[0]]
+            with col_img:
+                if pd.notna(card.image_url):
+                    st.image(card.image_url, width="stretch")
+                else:
+                    st.warning("TCGdex has no image for this card.")
+            with col_info:
+                st.subheader(card["name"])
+                st.metric("Cardmarket (EUR)", f"{card.price_eur:.2f} €" if pd.notna(card.price_eur) else "–")
+                st.metric("TCGPlayer (USD)", f"${card.price_usd:.2f}" if pd.notna(card.price_usd) else "–")
+                st.markdown(
+                    f"**Set:** {show(card.set_name)}  \n"
+                    f"**Rarity:** {show(card.rarity)}  \n"
+                    f"**Type:** {', '.join(card.types) if card.types else '–'}  \n"
+                    f"**HP:** {show(int(card.hp)) if pd.notna(card.hp) else '–'}  \n"
+                    f"**Stage:** {show(card.stage)}  \n"
+                    f"**Prices from:** {card.price_date if pd.notna(card.price_date) else 'no price yet'}  \n"
+                    f"**Card id:** `{card.card_id}`"
+                )
 
 # --------------------------------------------------------------------------- #
-# Cards: explore the latest snapshot.
-# TODO: read silver.cards / silver.card_prices once the transform stage exists.
-# --------------------------------------------------------------------------- #
-with tab_cards:
-    if not db.table_exists("bronze.raw_cards"):
-        st.info("No card data yet.")
-    else:
-        name = st.text_input("Search by card name", placeholder="e.g. Lucario")
-        cards = db.query(
-            """
-            SELECT DISTINCT ON (card_id)
-                   card_id,
-                   payload->>'name'   AS name,
-                   payload->'set'->>'name' AS set_name,
-                   payload->>'rarity' AS rarity,
-                   (payload->'pricing'->'tcgplayer'->'holofoil'->>'marketPrice')::float8
-                       AS usd_holofoil_market
-            FROM bronze.raw_cards
-            WHERE run_date = (SELECT max(run_date) FROM bronze.raw_cards)
-              AND payload->>'name' ILIKE %s
-            ORDER BY card_id
-            """,
-            (f"%{name}%",),
-        )
-        st.caption(f"{len(cards)} cards in the latest snapshot (bronze, raw)")
-        st.dataframe(
-            cards.sort_values("usd_holofoil_market", ascending=False, na_position="last"),
-            hide_index=True,
-            width="stretch",
-        )
-
-# --------------------------------------------------------------------------- #
-# Price evolution: needs gold tables (transform stage)
+# Next: price evolution (gold.price_evolution) and model output
 # --------------------------------------------------------------------------- #
 with tab_prices:
-    # TODO: agree the table name and columns with the transform stage
-    if not db.table_exists("gold.price_evolution"):
-        st.info("Waiting for the gold tables (transform stage).")
-    else:
-        st.write("TODO: line chart of price per card and date")
+    st.info("Coming next: price of a card over time, and the cards that rise or fall the most.")
 
-# --------------------------------------------------------------------------- #
-# Predictions: needs the ML container's output
-# --------------------------------------------------------------------------- #
 with tab_ml:
-    # TODO: agree the table name and columns with the ML stage
-    if not db.table_exists("ml.predictions"):
-        st.info("Waiting for the ML predictions.")
-    else:
-        st.write("TODO: predicted vs actual prices")
+    st.info("Coming next: the type classifier's results, once the model writes them to the database.")
