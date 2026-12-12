@@ -1,8 +1,9 @@
-"""Gold stage: silver tables -> three general-purpose views for the dashboard and the model.
+"""Gold stage: silver tables -> three general-purpose materialized views for the dashboard and the model.
 
 The views are defined in database/gold.sql: gold.cards, gold.price_evolution and
-gold.pokemon_value. Being views, they always show what silver holds, so this stage only
-(re)creates them and checks that each one has a single row per key.
+gold.pokemon_value. Running that file rebuilds them from silver in one transaction, which is
+their daily refresh; readers keep the previous version until it commits. This stage then
+checks that each one has a single row per key (unique indexes in gold.sql enforce it too).
 """
 
 import logging
