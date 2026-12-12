@@ -12,7 +12,6 @@ some fields almost spell out the type:
 Run from model/:  uv run src/train.py   (Postgres must be up: docker compose up -d db)
 """
 
-import os
 import re
 from pathlib import Path
 
@@ -21,11 +20,12 @@ import matplotlib
 matplotlib.use("Agg")  # write image files, no window
 import matplotlib.pyplot as plt
 import pandas as pd
-import psycopg
 from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import ConfusionMatrixDisplay, accuracy_score, f1_score
 from sklearn.model_selection import GroupShuffleSplit
+
+import db
 
 OUTPUT_DIR = Path(__file__).resolve().parent.parent / "output"
 SEED = 42
@@ -51,15 +51,7 @@ QUERY = """
 # Data
 # --------------------------------------------------------------------------- #
 def load_cards() -> list[dict]:
-    conn = psycopg.connect(
-        host=os.getenv("POSTGRES_HOST", "localhost"),
-        port=int(os.getenv("POSTGRES_PORT", "5432")),
-        user=os.getenv("POSTGRES_USER", "tcg"),
-        password=os.getenv("POSTGRES_PASSWORD", "tcg"),
-        dbname=os.getenv("POSTGRES_DB", "tcg"),
-        connect_timeout=10,
-    )
-    with conn:
+    with db.connect() as conn:
         rows = conn.execute(QUERY).fetchall()
     return [payload for _, payload in rows]
 

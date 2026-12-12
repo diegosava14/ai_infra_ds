@@ -1,7 +1,7 @@
 [project]
-name = "tcg-type-model"
-version = "0.1.0"
-description = "v1 model on the bronze TCGdex data: predict a card's energy type from its stats"
+name = "tcg-models"
+version = "0.2.0"
+description = "Models on the pipeline's data: card price (gold -> ml.predictions) and energy type (bronze)"
 requires-python = ">=3.12"
 dependencies = [
     "matplotlib>=3.11.2",
@@ -12,3 +12,12 @@ dependencies = [
 
 [tool.uv]
 package = false  # a script run from src/, not an installable package
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

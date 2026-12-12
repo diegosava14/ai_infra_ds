@@ -17,6 +17,26 @@ services:
       db:
         condition: service_healthy  # start the ETL only once Postgres accepts connections
 
+  model:
+    build: ./model
+    image: tcgdex-model
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_USER: ${POSTGRES_USER:-tcg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tcg}
+      POSTGRES_DB: ${POSTGRES_DB:-tcg}
+    volumes:
+      - ./database:/app/database:ro  # ml.sql, applied by the model on start
+      - ./model/output:/app/output   # charts
+    depends_on:
+      etl:
+        condition: service_completed_successfully  # `docker compose run model` runs the ETL first
+      db:
+        condition: service_healthy
+
   db:
     image: postgres:16
     environment:

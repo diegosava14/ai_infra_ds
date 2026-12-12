@@ -58,6 +58,7 @@ From the repository root:
 ```bash
 docker compose build          # needed the first time and after code changes
 docker compose run --rm etl   # the whole pipeline: bronze, silver and gold
+docker compose run --rm model # the ETL, then the price model (ml.predictions); see model/README.md
 ```
 
 A full Gen 4 run takes about 2 minutes (~1,900 cards, ~2,000 HTTP requests).
@@ -274,7 +275,8 @@ ORDER BY started_at;
 │   ├── bronze.sql            # bronze schema
 │   ├── silver.sql            # silver schema
 │   ├── silver_transform.sql  # bronze -> silver, SQL run inside Postgres
-│   └── gold.sql              # gold materialized views, built only from silver
+│   ├── gold.sql              # gold materialized views, built only from silver
+│   └── ml.sql                # ml schema: the price model's runs and predictions
 ├── etl/
 │   ├── Dockerfile            # installs dependencies with uv from uv.lock
 │   ├── pyproject.toml        # dependencies: requests, psycopg (dev: pytest)
@@ -294,6 +296,13 @@ ORDER BY started_at;
 │   │       ├── silver.py     # runs database/silver_transform.sql in one transaction
 │   │       └── gold.py       # rebuilds the gold materialized views and checks their keys
 │   └── tests/                # pytest, against a throwaway tcg_test database
+├── model/                    # models on the pipeline's data (see model/README.md)
+│   ├── Dockerfile            # the `model` service: runs src/price.py after the ETL
+│   ├── src/
+│   │   ├── price.py          # price model: gold + bronze -> ml.model_runs, ml.predictions
+│   │   ├── train.py          # type classifier on bronze
+│   │   └── db.py             # Postgres connection
+│   └── tests/                # pytest, no database needed
 ├── docs/                     # design docs and the silver diagram
 └── data/                     # bronze output (git-ignored)
 ```
