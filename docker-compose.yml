@@ -17,6 +17,26 @@ services:
       db:
         condition: service_healthy  # start the ETL only once Postgres accepts connections
 
+  viz:
+    build: ./viz
+    image: tcgdex-viz
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_USER: ${POSTGRES_USER:-tcg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tcg}
+      POSTGRES_DB: ${POSTGRES_DB:-tcg}
+    ports:
+      - "127.0.0.1:8501:8501"  # dashboard at http://localhost:8501, from this Mac only
+    depends_on:
+      db:
+        condition: service_healthy
+      etl:
+        # `docker compose up` runs the whole pipeline first, so the dashboard opens with fresh data.
+        # If the ETL fails, the dashboard doesn't start (a failed stage stops the pipeline).
+        # To open it without running the ETL: docker compose up -d --no-deps viz
+        condition: service_completed_successfully
+    restart: unless-stopped  # long-running service, unlike etl
+
   db:
     image: postgres:16
     environment:

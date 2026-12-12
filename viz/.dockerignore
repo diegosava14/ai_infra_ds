@@ -1,0 +1,3 @@
+# Keep a local `uv sync` environment and caches out of the build context
+.venv/
+**/__pycache__/
