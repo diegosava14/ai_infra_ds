@@ -1,20 +1,26 @@
--- Gold layer: three general-purpose views, read directly by the dashboard and the model.
+-- Gold layer: three general-purpose MATERIALIZED views, read directly by the dashboard and the model.
 --   gold.cards            one row per card            (galleries, rarity / type / set comparisons, ML)
 --   gold.price_evolution  one row per card and day    (anything over time, movers, USD vs EUR)
 --   gold.pokemon_value    one row per Pokémon and day (Pokémon rankings)
 -- A new chart should be a filter, sort or group by over one of them.
 --
--- Views are always in sync with silver and cannot hold duplicates. This file is the only
--- definition: to add a column, edit it here and run the ETL. Only these views are dropped;
--- anything else in the gold schema is left alone.
+-- Materialized: the rows are computed once per ETL run and stored, so reading gold stays fast
+-- as the price history grows. Gold only changes when the gold stage runs (after silver).
+--
+-- The gold stage runs this whole file in ONE transaction: the three views are dropped and
+-- rebuilt from silver, which is their refresh. Readers keep seeing the previous version until
+-- it commits. Rebuilding (instead of REFRESH) also picks up any change to a definition below:
+-- to add a column, edit it here and run the ETL. Only these three are dropped; anything else
+-- in the gold schema is left alone. A unique index on each one enforces its grain.
 
 CREATE SCHEMA IF NOT EXISTS gold;
 
-DROP VIEW IF EXISTS gold.pokemon_value, gold.cards, gold.price_evolution;
+-- Drop the previous version (dependants first) so it can be rebuilt below.
+DROP MATERIALIZED VIEW IF EXISTS gold.pokemon_value, gold.cards, gold.price_evolution;
 
 -- One row per card and day with a price in either market (the other one is NULL).
 -- A price of 0 means "no data" in the source, so it is treated as NULL.
-CREATE VIEW gold.price_evolution AS
+CREATE MATERIALIZED VIEW gold.price_evolution AS
 WITH eur AS (  -- Cardmarket, normal variant; price_eur = trend is the reference price
     SELECT card_id,
            price_date,
@@ -60,8 +66,11 @@ FULL JOIN usd USING (card_id, price_date)
 JOIN silver.cards AS c USING (card_id)
 JOIN silver.sets AS s USING (set_id);
 
+CREATE UNIQUE INDEX gold_price_evolution_key ON gold.price_evolution (card_id, price_date);
+CREATE INDEX gold_price_evolution_date_idx ON gold.price_evolution (price_date);
+
 -- One row per card, priced or not. Prices are those of price_date, its latest priced day.
-CREATE VIEW gold.cards AS
+CREATE MATERIALIZED VIEW gold.cards AS
 SELECT c.card_id,
        c.name,
        p.pokemon,
@@ -96,9 +105,11 @@ LEFT JOIN (
     ORDER BY card_id, price_date DESC
 ) AS latest USING (card_id);
 
+CREATE UNIQUE INDEX gold_cards_key ON gold.cards (card_id);
+
 -- One row per Pokémon and day, from the reference price (EUR). A Tag Team card counts for
 -- each of its Pokémon, so never add this view up across Pokémon: use price_evolution.
-CREATE VIEW gold.pokemon_value AS
+CREATE MATERIALIZED VIEW gold.pokemon_value AS
 SELECT cp.dex_id,
        COALESCE(pk.name, 'Pokédex #' || cp.dex_id) AS pokemon,
        pe.price_date,
@@ -113,3 +124,5 @@ JOIN silver.card_pokemon AS cp USING (card_id)
 JOIN silver.pokemon AS pk USING (dex_id)
 WHERE pe.price_eur IS NOT NULL
 GROUP BY cp.dex_id, pk.name, pe.price_date;
+
+CREATE UNIQUE INDEX gold_pokemon_value_key ON gold.pokemon_value (dex_id, price_date);

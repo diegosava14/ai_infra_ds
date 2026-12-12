@@ -9,7 +9,7 @@ and loads it into PostgreSQL using a
 |---|---|---|
 | **Bronze** | ✅ Done | Extracts raw card data from the API, saves it as JSON files and loads it unchanged into Postgres |
 | **Silver** | ✅ Done | Turns the raw JSON into clean tables joined by ids: Pokémon, sets, cards, card ↔ Pokémon, prices per day |
-| **Gold** | ✅ Done | Three general-purpose views that the dashboard and the model read: cards, price evolution, value per Pokémon |
+| **Gold** | ✅ Done | Three general-purpose materialized views that the dashboard and the model read: cards, price evolution, value per Pokémon |
 
 ## Architecture
 
@@ -18,7 +18,7 @@ and loads it into PostgreSQL using a
 TCGdex API  ──►  │  bronze: extract ──► data/bronze/<date>/*.json ──► load       │ ──►  db container
 PokéAPI     ──►  │          + Pokédex names (only missing numbers)               │      (PostgreSQL 16)
 (REST, JSON)     │  silver: SQL inside Postgres (bronze tables ──► silver)       │      schemas: bronze,
-                 │  gold:   SQL views (silver ──► gold)                          │      silver, gold
+                 │  gold:   materialized views (silver ──► gold)                 │      silver, gold
                  └───────────────────────────────────────────────────────────────┘
 ```
 
@@ -167,7 +167,7 @@ the design in [`docs/superpowers/specs/`](docs/superpowers/specs/).
 ## Gold stage
 
 Gold is what the dashboard and the model read, so they never need silver or bronze tables for prices.
-Instead of one table per chart there are three general-purpose views, defined in
+Instead of one table per chart there are three general-purpose **materialized views**, defined in
 [`database/gold.sql`](database/gold.sql): a new chart is a filter, a sort or a `GROUP BY` over one of them.
 
 | View | Grain | Use it for |
@@ -176,7 +176,8 @@ Instead of one table per chart there are three general-purpose views, defined in
 | `gold.price_evolution` | card + day | price over time, biggest movers, USD vs EUR |
 | `gold.pokemon_value` | Pokémon + day | most valuable Pokémon and how they change |
 
-- **Why views:** they are always in sync with silver, cannot hold duplicates, and changing a column means editing one file.
+- **Why materialized views:** their rows are computed once per ETL run and stored, so the dashboard reads them fast however long the price history gets. Each run rebuilds them from silver in one transaction (that is the refresh), so readers never see a half-built gold, a change to `gold.sql` is picked up on the next run, and a unique index on each view enforces its grain.
+- **Freshness:** gold only changes when the gold stage runs. After changing silver by hand or running `--stages silver`, run `--stages gold` too.
 - **Reference price:** `price_eur` is Cardmarket's `trend` (normal variant). `price_usd` is TCGPlayer's market price for the cheapest variant. Each stays in its own currency; nothing is converted.
 - **Changes (%):** `pct_vs_prev` compares with the previous day *we have* (`prev_date`), which may not be yesterday. `pct_vs_avg7` and `pct_vs_avg30` compare with Cardmarket's own averages, so they work from the first day.
 - **Outliers:** `is_outlier` is true when the price is more than double or less than half its 7-day average (a few odd sales distort it, about 4% of cards). Filter them out of rankings.
@@ -273,7 +274,7 @@ ORDER BY started_at;
 │   ├── bronze.sql            # bronze schema
 │   ├── silver.sql            # silver schema
 │   ├── silver_transform.sql  # bronze -> silver, SQL run inside Postgres
-│   └── gold.sql              # gold views, built only from silver
+│   └── gold.sql              # gold materialized views, built only from silver
 ├── etl/
 │   ├── Dockerfile            # installs dependencies with uv from uv.lock
 │   ├── pyproject.toml        # dependencies: requests, psycopg (dev: pytest)
@@ -291,7 +292,7 @@ ORDER BY started_at;
 │   │       ├── bronze.py     # extract (API → files) + load (files → bronze tables)
 │   │       ├── pokedex.py    # bronze follow-up: PokéAPI species for new Pokédex numbers
 │   │       ├── silver.py     # runs database/silver_transform.sql in one transaction
-│   │       └── gold.py       # (re)creates the gold views and checks their keys
+│   │       └── gold.py       # rebuilds the gold materialized views and checks their keys
 │   └── tests/                # pytest, against a throwaway tcg_test database
 ├── docs/                     # design docs and the silver diagram
 └── data/                     # bronze output (git-ignored)
@@ -307,6 +308,16 @@ docker compose up -d db
 cd etl
 uv run pytest
 ```
+
+| File | Stage | What it checks |
+|---|---|---|
+| `test_bronze.py` | Bronze (TCGdex) | Pagination, retry settings, raw payload saved unchanged, failed cards, same-day resume, idempotent load |
+| `test_pokedex.py` | Bronze (PokéAPI) | Only missing species fetched, failures retried later, stop when PokéAPI is down |
+| `test_silver.py` | Silver | De-duplication, price reshaping, typing, images, idempotent reruns |
+| `test_gold.py` | Gold | Price rules, outliers, latest prices, per-Pokémon values, one row per key |
+| `test_db.py` | Database | Lock timeout setting |
+
+No test calls the real APIs: the HTTP layer is replaced by fake responses.
 
 ## Next steps
 
