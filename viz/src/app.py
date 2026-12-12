@@ -5,6 +5,8 @@ Card explorer: search a Gen 4 Pokémon, list its cards, click one to see it.
 Run locally (with the db container up):  cd viz && uv run streamlit run src/app.py
 """
 
+from html import escape
+
 import pandas as pd
 import psycopg
 import streamlit as st
@@ -43,9 +45,118 @@ def show(value) -> str:
     return "–" if value is None or (isinstance(value, float) and pd.isna(value)) else str(value)
 
 
-tab_explorer, tab_market, tab_prices, tab_ml = st.tabs(
-    ["Card explorer", "Pokémon stock market", "Price evolution", "Predictions"]
+TAB_DEX, TAB_EXPLORER = "Pokédex of value", "Card explorer"
+tab_dex, tab_explorer, tab_market, tab_prices, tab_ml = st.tabs(
+    [TAB_DEX, TAB_EXPLORER, "Pokémon stock market", "Price evolution", "Predictions"],
+    key="tab",
+    on_change="rerun",  # tabs keep state, so a click in the Pokédex can open the card explorer
 )
+
+# --------------------------------------------------------------------------- #
+# Pokédex of value (gold.pokemon_value): which Pokémon are worth the most?
+# --------------------------------------------------------------------------- #
+# 5 value tiers from cheap to valuable, from the palette (background, text)
+TIERS = [("#ece7dc", "#1f2d1f"), ("#dfe3d3", "#1f2d1f"), ("#c5d0b4", "#1f2d1f"),
+         ("#7c8f6a", "#f7f5ef"), ("#3e5c3b", "#f7f5ef")]
+# view label -> (value column, cover prefix): each view shows the card that matches its number
+DEX_METRICS = {
+    "Typical card (median €)": ("median_eur", "typical"),
+    "Most valuable card (max €)": ("max_eur", "top"),
+}
+PER_ROW = 7
+
+
+def open_in_explorer(dex_id: int) -> None:
+    """Button callback: switch to the card explorer with this Pokémon selected."""
+    st.session_state["explorer_dex"] = dex_id
+    st.session_state["tab"] = TAB_EXPLORER
+
+
+def dex_tile(row, tier: int, metric: str, cover_kind: str) -> None:
+    """One Pokédex square: cover card, number, name, value, coloured by its value tier.
+
+    cover_kind is "typical" (card priced closest to the median) or "top" (most valuable).
+    """
+    image, card_name = row[f"{cover_kind}_image"], row[f"{cover_kind}_name"]
+    bg, fg = TIERS[tier]
+    if pd.notna(image):
+        cover = (f'<img src="{image.replace("/high.png", "/low.webp")}" '
+                 f'alt="{escape(card_name)}" title="{escape(card_name)}" '
+                 'style="width:100%;aspect-ratio:63/88;object-fit:cover;border-radius:0.45rem;'
+                 'box-shadow:0 2px 6px rgba(31,45,31,0.25)">')
+    else:  # no card of this Pokémon has an image: keep the square the same size
+        cover = ('<div style="width:100%;aspect-ratio:63/88;border-radius:0.45rem;'
+                 'border:1px dashed #7c8f6a;display:flex;align-items:center;justify-content:center;'
+                 'font-size:0.75rem;opacity:0.7">no image</div>')
+    main = row[metric]
+    other = row.max_eur if metric == "median_eur" else row.median_eur
+    other_label = "top card" if metric == "median_eur" else "typical"
+    st.markdown(
+        f"""
+        <div style="background:{bg};color:{fg};border-radius:0.8rem;padding:0.55rem;
+                    border:1px solid #d9d2c3;text-align:center">
+          {cover}
+          <div style="font-size:0.72rem;opacity:0.75;margin-top:0.35rem">#{row.dex_id}</div>
+          <div style="font-weight:700;line-height:1.15">{escape(row.pokemon)}</div>
+          <div style="font-size:1.05rem;font-weight:700;margin-top:0.15rem">{main:,.2f} €</div>
+          <div style="font-size:0.72rem;opacity:0.8">{other_label} {other:,.2f} € · {row.cards_priced} cards</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.button("See cards", key=f"dex_{row.dex_id}", on_click=open_in_explorer,
+              args=(int(row.dex_id),), width="stretch")
+
+
+with tab_dex:
+    st.markdown("#### Which Pokémon are worth the most?")
+    st.caption(
+        "Every Generation 4 Pokémon, shown with the card that matches the value you pick: "
+        "the one priced closest to its median, or its most valuable one. "
+        "Colour = value tier among the 107 Pokémon. Click *See cards* to open its cards."
+    )
+    dex = db.pokedex()
+
+    c_metric, c_sort = st.columns([3, 2])
+    metric_label = c_metric.radio("Value", list(DEX_METRICS), horizontal=True,
+                                  help="Median: what a typical card of this Pokémon costs. "
+                                       "Max: its single most expensive card.")
+    metric, cover_kind = DEX_METRICS[metric_label]
+    order = c_sort.radio("Order", ["Pokédex number", "Most valuable first"], horizontal=True)
+
+    # Tiers by quintile: prices are very skewed (most Pokémon have a median under 2 €),
+    # so equal-width bins would paint almost every square the same colour
+    edges = dex[metric].quantile([0.2, 0.4, 0.6, 0.8]).tolist()
+    dex["tier"] = dex[metric].apply(lambda v: sum(v > e for e in edges))
+
+    # Headline numbers
+    top_median = dex.loc[dex.median_eur.idxmax()]
+    top_max = dex.loc[dex.max_eur.idxmax()]
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Highest typical card", f"{top_median.pokemon}", f"median {top_median.median_eur:.2f} €",
+              delta_color="off", delta_arrow="off")
+    m2.metric("Most expensive single card", f"{top_max.pokemon}", f"{top_max.max_eur:,.2f} €",
+              delta_color="off", delta_arrow="off")
+    m3.metric("Typical Gen 4 Pokémon", f"{dex.median_eur.median():.2f} €", "median of the medians",
+              delta_color="off", delta_arrow="off")
+
+    # Legend: what each colour means
+    bounds = [dex[metric].min(), *edges, dex[metric].max()]
+    legend = "".join(
+        f"<span style='background:{bg};color:{fg};padding:0.15rem 0.55rem;border-radius:0.4rem;"
+        f"margin-right:0.35rem;font-size:0.8rem;border:1px solid #d9d2c3'>"
+        f"{bounds[i]:,.2f}–{bounds[i + 1]:,.2f} €</span>"
+        for i, (bg, fg) in enumerate(TIERS)
+    )
+    st.markdown(f"<div style='margin:0.3rem 0 0.9rem'>{legend}</div>", unsafe_allow_html=True)
+
+    shown = dex.sort_values(metric, ascending=False) if order == "Most valuable first" else dex
+    rows = [shown.iloc[i:i + PER_ROW] for i in range(0, len(shown), PER_ROW)]
+    for chunk in rows:
+        cols = st.columns(PER_ROW, gap="small")
+        for col, (_, row) in zip(cols, chunk.iterrows()):
+            with col:
+                dex_tile(row, int(row.tier), metric, cover_kind)
 
 # --------------------------------------------------------------------------- #
 # Card explorer (gold.cards)
@@ -63,6 +174,7 @@ with tab_explorer:
         format_func=labels.get,
         index=None,
         placeholder="Type a name, e.g. Garchomp or Lucario",
+        key="explorer_dex",
     )
 
     if dex_id is None:

@@ -132,3 +132,76 @@ def movers(basis: str, min_price: float, n: int, rising: bool) -> pd.DataFrame:
         """,
         (min_price, n),
     )
+
+
+# --------------------------------------------------------------------------- #
+# Pokédex of value (gold.pokemon_value + gold.cards)
+# --------------------------------------------------------------------------- #
+def pokedex() -> pd.DataFrame:
+    """One row per Gen 4 Pokémon: its value on the latest day and a cover card for the grid.
+
+    Values come from gold.pokemon_value (median EUR of its priced cards). Its max_eur
+    includes prices gold flags as outliers (a few odd sales: Cherrim's would be 107 €
+    instead of 9.70 €), so the max is recomputed from gold.price_evolution without them,
+    as in the stock market.
+
+    Each tile gets two covers, one per view: its most expensive card (top_*) and its
+    typical card, the one whose price is closest to the median (typical_*). Both only
+    use cards with an image and a normal price, preferring cards of that Pokémon alone
+    so Tag Team cards don't repeat across tiles.
+    """
+    return query(
+        """
+        WITH value AS (
+            SELECT dex_id, pokemon, cards_priced,
+                   median_eur::float8 AS median_eur,
+                   max_eur::float8    AS max_eur_raw
+            FROM gold.pokemon_value
+            WHERE price_date = (SELECT max(price_date) FROM gold.pokemon_value)
+              AND dex_id BETWEEN %s AND %s
+        ),
+        max_clean AS (
+            SELECT p.dex_id, max(pe.price_eur)::float8 AS max_eur
+            FROM gold.price_evolution AS pe
+            JOIN gold.cards AS c USING (card_id), unnest(c.dex_ids) AS p(dex_id)
+            WHERE pe.price_date = (SELECT max(price_date) FROM gold.price_evolution)
+              AND NOT pe.is_outlier
+            GROUP BY p.dex_id
+        ),
+        candidates AS (  -- cards that can be a cover: with an image and a normal price
+            SELECT p.dex_id, c.card_id, c.name, c.image_url, c.price_eur::float8 AS price_eur,
+                   cardinality(c.dex_ids) > 1 AS shared  -- Tag Team card: several Pokémon
+            FROM gold.cards AS c
+            CROSS JOIN unnest(c.dex_ids) AS p(dex_id)
+            LEFT JOIN gold.price_evolution AS pe
+                   ON pe.card_id = c.card_id AND pe.price_date = c.price_date
+            WHERE p.dex_id BETWEEN %s AND %s
+              AND c.image_url IS NOT NULL
+              AND NOT COALESCE(pe.is_outlier, false)
+        ),
+        top_cover AS (  -- its most expensive card
+            SELECT DISTINCT ON (dex_id) dex_id, card_id, name, image_url
+            FROM candidates
+            ORDER BY dex_id, shared, price_eur DESC NULLS LAST, card_id
+        ),
+        typical_cover AS (  -- the card whose price is closest to its median
+            SELECT DISTINCT ON (k.dex_id) k.dex_id, k.card_id, k.name, k.image_url
+            FROM candidates AS k JOIN value AS v USING (dex_id)
+            WHERE k.price_eur IS NOT NULL
+            ORDER BY k.dex_id, k.shared, abs(k.price_eur - v.median_eur), k.card_id
+        )
+        SELECT v.dex_id, v.pokemon, v.cards_priced, v.median_eur,
+               COALESCE(m.max_eur, v.max_eur_raw) AS max_eur,  -- all its prices odd: keep gold's
+               t.card_id AS top_card_id, t.name AS top_name, t.image_url AS top_image,
+               -- no priced card with an image: fall back to the top cover
+               COALESCE(y.card_id, t.card_id)     AS typical_card_id,
+               COALESCE(y.name, t.name)           AS typical_name,
+               COALESCE(y.image_url, t.image_url) AS typical_image
+        FROM value AS v
+        LEFT JOIN max_clean AS m USING (dex_id)
+        LEFT JOIN top_cover AS t USING (dex_id)
+        LEFT JOIN typical_cover AS y USING (dex_id)
+        ORDER BY v.dex_id
+        """,
+        GEN4 + GEN4,
+    )

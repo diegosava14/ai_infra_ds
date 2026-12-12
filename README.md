@@ -10,7 +10,7 @@ and loads it into PostgreSQL using a
 | **Bronze** | ✅ Done | Extracts raw card data from the API, saves it as JSON files and loads it unchanged into Postgres |
 | **Silver** | ✅ Done | Turns the raw JSON into clean tables joined by ids: Pokémon, sets, cards, card ↔ Pokémon, prices per day |
 | **Gold** | ✅ Done | Three general-purpose materialized views that the dashboard and the model read: cards, price evolution, value per Pokémon |
-| **Viz** | 🚧 In progress | Streamlit dashboard at http://localhost:8501, reads only gold. Card explorer and stock market done |
+| **Viz** | 🚧 In progress | Streamlit dashboard at http://localhost:8501, reads only gold. Pokédex of value, card explorer and stock market done |
 
 ## Architecture
 
@@ -235,6 +235,7 @@ queries are in [`viz/src/db.py`](viz/src/db.py); [`viz/src/app.py`](viz/src/app.
 
 | Tab | Source | Status |
 |---|---|---|
+| Pokédex of value | `gold.pokemon_value`, `gold.cards`, `gold.price_evolution` | ✅ which Pokémon are worth the most: a grid of all 107 Gen 4 Pokémon, each with its typical (median) or top price and a thumbnail of the matching card, coloured by value tier; *See cards* opens it in the card explorer |
 | Card explorer | `gold.cards` | ✅ search a Gen 4 Pokémon, list its cards (most expensive first), click one to see the card image, its prices in EUR and USD and its details |
 | Pokémon stock market | `gold.price_evolution` | ✅ top risers and fallers of the latest snapshot: today's Cardmarket price against its 30- or 7-day average, with how many cards rose or fell and the median change |
 | Price evolution | `gold.price_evolution` | ⏳ to do |
@@ -242,6 +243,12 @@ queries are in [`viz/src/db.py`](viz/src/db.py); [`viz/src/app.py`](viz/src/app.
 
 - **Search:** a select box you can type in, so it works as a search bar and only offers
   Pokémon that have cards (all 107 Gen 4 Pokémon, #387–493, have at least one).
+- **Pokédex of value:** the colour is the Pokémon's quintile (5 groups of ~21), not a fixed € scale,
+  because prices are very skewed: most Pokémon have a median under 2 € and a few over 10 €. The *max*
+  leaves out prices gold flags as `is_outlier` (Cherrim would be 107 € for a one-off sale instead of
+  9.70 €). The thumbnail follows the view: the card priced closest to the median, or the most
+  valuable one; always one with an image and a normal price, preferring cards of that Pokémon alone
+  so a Tag Team card isn't repeated across tiles.
 - **Stock market:** it compares with Cardmarket's own averages (`pct_vs_avg30`, `pct_vs_avg7`), which
   come with every snapshot, so it works from the first run. Cards flagged `is_outlier` and cards
   below a minimum price (1 € by default) are left out, as a few cents look like a huge % on cheap cards.
@@ -348,7 +355,7 @@ ORDER BY started_at;
 │   ├── uv.lock
 │   ├── .streamlit/config.toml # theme (project colour palette) and server settings
 │   └── src/
-│       ├── app.py            # dashboard layout (card explorer, …)
+│       ├── app.py            # dashboard layout (Pokédex, card explorer, stock market, …)
 │       └── db.py             # read-only queries on gold (cached 5 min)
 ├── docs/                     # design docs and the silver diagram
 └── data/                     # bronze output (git-ignored)
