@@ -1,0 +1,31 @@
+# Dashboard theme: the forest palette used in the project's plots
+#   DARK #1f2d1f · GREEN #3e5c3b · SAGE #7c8f6a · BARK #5a3e2b · BEIGE #d9d2c3 · paper #f7f5ef
+
+[theme]
+base = "light"
+primaryColor = "#3e5c3b"              # GREEN: selected row, focus, buttons
+backgroundColor = "#f7f5ef"           # paper
+secondaryBackgroundColor = "#ece7dc"  # a lighter BEIGE: inputs, sidebar, table header
+textColor = "#1f2d1f"                 # DARK
+linkColor = "#5a3e2b"                 # BARK
+borderColor = "#d9d2c3"               # BEIGE
+dataframeBorderColor = "#d9d2c3"
+dataframeHeaderBackgroundColor = "#ece7dc"
+baseRadius = "0.6rem"
+
+# Notices (st.info / st.warning) in the same palette instead of Streamlit's blue and yellow
+blueColor = "#7c8f6a"                 # SAGE
+blueBackgroundColor = "#e4e8dc"
+blueTextColor = "#3e5c3b"
+yellowColor = "#d9a95b"
+yellowBackgroundColor = "#f3e7cf"
+yellowTextColor = "#5a3e2b"
+
+# Categorical colours for future charts (same order as the notebooks' cluster colours)
+chartCategoricalColors = ["#3e5c3b", "#d9a95b", "#5a3e2b", "#9fb487", "#a8743f", "#1f2d1f", "#7c8f6a"]
+
+[server]
+headless = true
+
+[browser]
+gatherUsageStats = false

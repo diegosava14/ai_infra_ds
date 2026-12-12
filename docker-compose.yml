@@ -33,9 +33,30 @@ services:
       - ./model/output:/app/output   # charts
     depends_on:
       etl:
-        condition: service_completed_successfully  # `docker compose run model` runs the ETL first
+        condition: service_completed_successfully  # the model trains on the data the ETL just loaded
       db:
         condition: service_healthy
+
+  viz:
+    build: ./viz
+    image: tcgdex-viz
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_USER: ${POSTGRES_USER:-tcg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-tcg}
+      POSTGRES_DB: ${POSTGRES_DB:-tcg}
+    ports:
+      - "127.0.0.1:8501:8501"  # dashboard at http://localhost:8501, from this computer only
+    depends_on:
+      db:
+        condition: service_healthy
+      model:
+        # `docker compose up` runs the whole pipeline first (db -> etl -> model), so the dashboard
+        # opens with fresh data and predictions. If the ETL or the model fails, the dashboard
+        # doesn't start (a failed stage stops the pipeline).
+        # To open it without running the pipeline: docker compose up -d --no-deps viz
+        condition: service_completed_successfully
+    restart: unless-stopped  # long-running service, unlike etl and model
 
   db:
     image: postgres:16

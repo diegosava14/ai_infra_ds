@@ -1,0 +1,13 @@
+[project]
+name = "tcgdex-viz"
+version = "0.1.0"
+description = "Pokémon TCG dashboard: reads the pipeline's Postgres tables and shows them in Streamlit"
+requires-python = ">=3.12"
+dependencies = [
+    "streamlit>=1.40",
+    "psycopg[binary]>=3.2",
+    "pandas>=2.2",
+]
+
+[tool.uv]
+package = false  # an application run from src/, not an installable package

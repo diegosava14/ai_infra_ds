@@ -10,6 +10,7 @@ and loads it into PostgreSQL using a
 | **Bronze** | ✅ Done | Extracts raw card data from the API, saves it as JSON files and loads it unchanged into Postgres |
 | **Silver** | ✅ Done | Turns the raw JSON into clean tables joined by ids: Pokémon, sets, cards, card ↔ Pokémon, prices per day |
 | **Gold** | ✅ Done | Three general-purpose materialized views that the dashboard and the model read: cards, price evolution, value per Pokémon |
+| **Viz** | 🚧 In progress | Streamlit dashboard at http://localhost:8501, reads only gold. Pokédex of value, card explorer and stock market done |
 
 ## Architecture
 
@@ -24,7 +25,9 @@ PokéAPI     ──►  │          + Pokédex names (only missing numbers)    
 
 - **`etl`**: Python 3.12 image (`etl/Dockerfile`). Dependencies are installed with [uv](https://docs.astral.sh/uv/) from `etl/uv.lock`, so every build gets exactly the same package versions. Runs once and exits.
 - **`db`**: official `postgres:16` image. Data is kept in the named volume `pgdata`.
-- The ETL waits until Postgres is healthy before starting.
+- **`model`**: Python 3.12 image (`model/Dockerfile`). Trains the price model on gold and writes `ml.model_runs` and `ml.predictions`. Runs once after the ETL and exits; see [`model/README.md`](model/README.md).
+- **`viz`**: Streamlit dashboard (`viz/Dockerfile`). Long-running, published on `localhost:8501`. Read-only: it never writes to the database.
+- Every service waits until Postgres is healthy; the model waits for the ETL to finish, and viz for the model.
 
 ## Data source
 
@@ -53,19 +56,30 @@ After changing dependencies, rebuild the image with `docker compose build`.
 
 ## Quick start
 
-From the repository root:
+From the repository root, **one command** runs the whole pipeline and opens the dashboard:
 
 ```bash
-docker compose build          # needed the first time and after code changes
-docker compose run --rm etl   # the whole pipeline: bronze, silver and gold
-docker compose run --rm model # the ETL, then the price model (ml.predictions); see model/README.md
+docker compose up -d --build   # db -> etl (bronze, silver, gold) -> model -> viz
 ```
 
-A full Gen 4 run takes about 2 minutes (~1,900 cards, ~2,000 HTTP requests).
+Then open http://localhost:8501. Compose starts the services in order: Postgres first, then the
+ETL once Postgres is healthy, then the price model once the ETL **has finished successfully**, then
+the dashboard once the model has finished successfully too. If any stage fails, the services after
+it are not started; see why with `docker compose logs etl` or `docker compose logs model`.
+
+A full Gen 4 run takes about 2 minutes (~2,200 cards, ~2,300 HTTP requests). Running it again on
+the same day only takes seconds: Pokémon already extracted today are skipped.
+
+Prices are a daily snapshot, not live: the dashboard shows the latest day the ETL ran. Run it once
+a day to build up the price history.
 
 ### Other ways to run it
 
 ```bash
+docker compose run --rm etl                               # only the pipeline (e.g. the daily update)
+docker compose run --rm model                             # the pipeline, then the price model (no dashboard)
+docker compose run --rm --no-deps model                   # only the price model, on the data already loaded
+docker compose up -d --no-deps viz                        # only the dashboard, with the data already loaded
 docker compose run --rm -e DEX_RANGE=445 etl              # a single Pokémon (quick test)
 docker compose run --rm -e DEX_RANGE=1-493 etl            # Gen 1–4
 docker compose run --rm etl --force                       # re-fetch everything for today
@@ -211,6 +225,51 @@ WHERE price_date = (SELECT max(price_date) FROM gold.pokemon_value)
 ORDER BY total_eur DESC LIMIT 10;
 ```
 
+## Dashboard (viz)
+
+```bash
+docker compose up -d viz      # runs the ETL and the model, then starts the dashboard at http://localhost:8501
+docker compose logs -f viz    # see its logs
+docker compose stop viz       # stop it
+```
+
+The dashboard reads **only from gold**, as the medallion architecture requires. All its
+queries are in [`viz/src/db.py`](viz/src/db.py); [`viz/src/app.py`](viz/src/app.py) only draws.
+
+| Tab | Source | Status |
+|---|---|---|
+| Pokédex of value | `gold.pokemon_value`, `gold.cards`, `gold.price_evolution` | ✅ which Pokémon are worth the most: a grid of all 107 Gen 4 Pokémon, each with its typical (median) or top price and a thumbnail of the matching card, coloured by value tier; *See cards* opens it in the card explorer |
+| Card explorer | `gold.cards` | ✅ search a Gen 4 Pokémon, list its cards (most expensive first), click one to see the card image, its prices in EUR and USD and its details |
+| Pokémon stock market | `gold.price_evolution` | ✅ top risers and fallers of the latest snapshot: today's Cardmarket price against its 30- or 7-day average, with how many cards rose or fell and the median change |
+| Price evolution | `gold.price_evolution` | ⏳ to do |
+| Predictions | `ml.predictions`, `ml.model_runs` | ⏳ to do: the price model's predictions (latest `trained_at`) |
+
+- **Search:** a select box you can type in, so it works as a search bar and only offers
+  Pokémon that have cards (all 107 Gen 4 Pokémon, #387–493, have at least one).
+- **Pokédex of value:** the colour is the Pokémon's quintile (5 groups of ~21), not a fixed € scale,
+  because prices are very skewed: most Pokémon have a median under 2 € and a few over 10 €. The *max*
+  leaves out prices gold flags as `is_outlier` (Cherrim would be 107 € for a one-off sale instead of
+  9.70 €). The thumbnail follows the view: the card priced closest to the median, or the most
+  valuable one; always one with an image and a normal price, preferring cards of that Pokémon alone
+  so a Tag Team card isn't repeated across tiles. When the card behind the *max* price isn't the
+  one shown (10 have no image in TCGdex, 6 are shared with other Pokémon), the tile names it, so the
+  price never seems to belong to the wrong card.
+- **Stock market:** it compares with Cardmarket's own averages (`pct_vs_avg30`, `pct_vs_avg7`), which
+  come with every snapshot, so it works from the first run. Cards flagged `is_outlier` and cards
+  below a minimum price (1 € by default) are left out, as a few cents look like a huge % on cheap cards.
+- **Images** are loaded by the browser straight from TCGdex (`image_url` in gold); about 4% of
+  cards have none and show a notice instead.
+- **Cache:** query results are kept for 5 minutes; *Refresh data* in the sidebar clears them.
+- **Theme:** colours are set in [`viz/.streamlit/config.toml`](viz/.streamlit/config.toml) (forest palette, also used for charts).
+
+For development without rebuilding the image (with the db container up):
+
+```bash
+cd viz
+uv sync
+uv run streamlit run src/app.py   # connects to localhost:5432
+```
+
 ## Querying the database
 
 Postgres is exposed on `localhost:5432`, from this machine only.
@@ -269,7 +328,7 @@ ORDER BY started_at;
 
 ```
 .
-├── docker-compose.yml        # etl + db services, pgdata volume
+├── docker-compose.yml        # db + etl + model + viz services, pgdata volume
 ├── .env.example              # configuration template
 ├── database/
 │   ├── bronze.sql            # bronze schema
@@ -303,6 +362,14 @@ ORDER BY started_at;
 │   │   ├── train.py          # type classifier on bronze
 │   │   └── db.py             # Postgres connection
 │   └── tests/                # pytest, no database needed
+├── viz/
+│   ├── Dockerfile            # Streamlit on port 8501, dependencies with uv from uv.lock
+│   ├── pyproject.toml        # dependencies: streamlit, psycopg, pandas
+│   ├── uv.lock
+│   ├── .streamlit/config.toml # theme (project colour palette) and server settings
+│   └── src/
+│       ├── app.py            # dashboard layout (Pokédex, card explorer, stock market, …)
+│       └── db.py             # read-only queries on gold (cached 5 min)
 ├── docs/                     # design docs and the silver diagram
 └── data/                     # bronze output (git-ignored)
 ```
