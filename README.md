@@ -248,7 +248,9 @@ queries are in [`viz/src/db.py`](viz/src/db.py); [`viz/src/app.py`](viz/src/app.
   leaves out prices gold flags as `is_outlier` (Cherrim would be 107 € for a one-off sale instead of
   9.70 €). The thumbnail follows the view: the card priced closest to the median, or the most
   valuable one; always one with an image and a normal price, preferring cards of that Pokémon alone
-  so a Tag Team card isn't repeated across tiles.
+  so a Tag Team card isn't repeated across tiles. When the card behind the *max* price isn't the
+  one shown (10 have no image in TCGdex, 6 are shared with other Pokémon), the tile names it, so the
+  price never seems to belong to the wrong card.
 - **Stock market:** it compares with Cardmarket's own averages (`pct_vs_avg30`, `pct_vs_avg7`), which
   come with every snapshot, so it works from the first run. Cards flagged `is_outlier` and cards
   below a minimum price (1 € by default) are left out, as a few cents look like a huge % on cheap cards.

@@ -179,7 +179,17 @@ def pokedex() -> pd.DataFrame:
               AND c.image_url IS NOT NULL
               AND NOT COALESCE(pe.is_outlier, false)
         ),
-        top_cover AS (  -- its most expensive card
+        top_card AS (  -- the card behind max_eur, with or without image
+            SELECT DISTINCT ON (p.dex_id) p.dex_id, c.card_id, c.name,
+                   c.image_url IS NOT NULL AS has_image
+            FROM gold.price_evolution AS pe
+            JOIN gold.cards AS c USING (card_id), unnest(c.dex_ids) AS p(dex_id)
+            WHERE pe.price_date = (SELECT max(price_date) FROM gold.price_evolution)
+              AND NOT pe.is_outlier AND pe.price_eur IS NOT NULL  -- DESC puts NULLs first
+              AND p.dex_id BETWEEN %s AND %s
+            ORDER BY p.dex_id, pe.price_eur DESC, c.card_id
+        ),
+        top_cover AS (  -- its most expensive card that can be a cover
             SELECT DISTINCT ON (dex_id) dex_id, card_id, name, image_url
             FROM candidates
             ORDER BY dex_id, shared, price_eur DESC NULLS LAST, card_id
@@ -193,6 +203,8 @@ def pokedex() -> pd.DataFrame:
         SELECT v.dex_id, v.pokemon, v.cards_priced, v.median_eur,
                COALESCE(m.max_eur, v.max_eur_raw) AS max_eur,  -- all its prices odd: keep gold's
                t.card_id AS top_card_id, t.name AS top_name, t.image_url AS top_image,
+               -- when the cover isn't the card behind max_eur (no image, or a Tag Team card)
+               r.card_id AS max_card_id, r.name AS max_card_name, r.has_image AS max_card_has_image,
                -- no priced card with an image: fall back to the top cover
                COALESCE(y.card_id, t.card_id)     AS typical_card_id,
                COALESCE(y.name, t.name)           AS typical_name,
@@ -200,8 +212,9 @@ def pokedex() -> pd.DataFrame:
         FROM value AS v
         LEFT JOIN max_clean AS m USING (dex_id)
         LEFT JOIN top_cover AS t USING (dex_id)
+        LEFT JOIN top_card AS r USING (dex_id)
         LEFT JOIN typical_cover AS y USING (dex_id)
         ORDER BY v.dex_id
         """,
-        GEN4 + GEN4,
+        GEN4 * 3,
     )

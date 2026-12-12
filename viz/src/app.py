@@ -91,6 +91,17 @@ def dex_tile(row, tier: int, metric: str, cover_kind: str) -> None:
     main = row[metric]
     other = row.max_eur if metric == "median_eur" else row.median_eur
     other_label = "top card" if metric == "median_eur" else "typical"
+    # In the max view the price must belong to the card on screen. When it doesn't (the top card
+    # has no image in TCGdex, or it's a card shared with other Pokémon), say which card it is.
+    # Every tile in this view keeps room for two lines, so all squares stay the same height.
+    note = ""
+    if cover_kind == "top":
+        text = ""
+        if pd.notna(row.max_card_id) and row.max_card_id != row.top_card_id:
+            why = "no image" if not row.max_card_has_image else "shared card"
+            text = f"Top card: {escape(row.max_card_name)} ({why})"
+        note = (f'<div style="font-size:0.68rem;font-style:italic;opacity:0.85;margin-top:0.2rem;'
+                f'line-height:1.2;min-height:2.4em">{text}</div>')
     st.markdown(
         f"""
         <div style="background:{bg};color:{fg};border-radius:0.8rem;padding:0.55rem;
@@ -100,6 +111,7 @@ def dex_tile(row, tier: int, metric: str, cover_kind: str) -> None:
           <div style="font-weight:700;line-height:1.15">{escape(row.pokemon)}</div>
           <div style="font-size:1.05rem;font-weight:700;margin-top:0.15rem">{main:,.2f} €</div>
           <div style="font-size:0.72rem;opacity:0.8">{other_label} {other:,.2f} € · {row.cards_priced} cards</div>
+          {note}
         </div>
         """,
         unsafe_allow_html=True,
