@@ -296,7 +296,16 @@ with tab_explorer:
             slug = re.sub(r"[^a-zA-Z0-9_-]", "_", card.card_id)
             with col_img, st.container(key=f"cardview_img_{slug}"):
                 if pd.notna(card.image_url):
-                    st.image(card.image_url, width="stretch")
+                    # Blur-up: the small image (~25 KB, arrives at once) shows blurred while the
+                    # big one (~400 KB) loads, then the big one fades in on top (style.css)
+                    url = escape(card.image_url)
+                    st.markdown(
+                        f"<div class='cardview-frame'>"
+                        f"<img class='cardview-low' src='{url.replace('/high.png', '/low.webp')}' alt=''>"
+                        f"<img class='cardview-high' src='{url}' alt='{escape(card['name'])}'>"
+                        "</div>",
+                        unsafe_allow_html=True,
+                    )
                 else:
                     st.warning("TCGdex has no image for this card.")
             with col_info, st.container(key=f"cardview_info_{slug}"):
