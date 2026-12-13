@@ -15,6 +15,15 @@
 
 CREATE SCHEMA IF NOT EXISTS gold;
 
+-- The first version of gold used plain views with these names, and DROP MATERIALIZED VIEW
+-- refuses to drop those: remove them from databases created back then.
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM pg_views WHERE schemaname = 'gold' AND viewname = 'price_evolution') THEN
+        DROP VIEW IF EXISTS gold.pokemon_value, gold.cards, gold.price_evolution;
+    END IF;
+END $$;
+
 -- Drop the previous version (dependants first) so it can be rebuilt below.
 DROP MATERIALIZED VIEW IF EXISTS gold.pokemon_value, gold.cards, gold.price_evolution;
 

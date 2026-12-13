@@ -143,3 +143,15 @@ def test_check_unique_fails_naming_the_view(conn):
 
     with pytest.raises(RuntimeError, match="dup.*id"):
         gold.check_unique(conn, "dup", "id")
+
+
+def test_replaces_the_plain_views_of_the_first_gold_version(conn, settings):
+    build(settings)
+    conn.execute("DROP MATERIALIZED VIEW gold.pokemon_value, gold.cards, gold.price_evolution")
+    conn.execute("CREATE VIEW gold.price_evolution AS SELECT 1 AS x")
+    conn.execute("CREATE VIEW gold.cards AS SELECT * FROM gold.price_evolution")
+    conn.execute("CREATE VIEW gold.pokemon_value AS SELECT * FROM gold.price_evolution")
+
+    build(settings)
+
+    assert rows(conn, "SELECT count(*) FROM pg_matviews WHERE schemaname = 'gold'") == [(3,)]

@@ -217,7 +217,7 @@ def load(settings: Settings, run_date: str) -> dict:
     card_rows = []
     for path in sorted((run_dir / "pokemon").glob("*.json")):
         document = json.loads(path.read_text(encoding="utf-8"))
-        source_file = str(path.relative_to(settings.bronze_dir))
+        source_file = path.relative_to(settings.bronze_dir).as_posix()
         for card in document["cards"]:
             card_rows.append((
                 run_date,
@@ -235,7 +235,7 @@ def load(settings: Settings, run_date: str) -> dict:
             m["started_at"], m["run_date"], m["finished_at"], m["dex_range"], m["duration_seconds"],
             m["pokemon_written"], m["pokemon_skipped"], m["pokemon_failed"], m["cards_fetched"],
             m["http_requests"], Jsonb(m),
-            str(path.relative_to(settings.bronze_dir)),
+            path.relative_to(settings.bronze_dir).as_posix(),
         ))
 
     with db.connect(settings) as conn:

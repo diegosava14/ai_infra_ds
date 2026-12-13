@@ -74,3 +74,45 @@ CREATE TABLE IF NOT EXISTS silver.card_prices (
 );
 
 CREATE INDEX IF NOT EXISTS card_prices_price_date_idx ON silver.card_prices (price_date);
+
+-- What the quality checks of silver_transform.sql found: one row per bad field of a card and
+-- day, with the value as it came. Nothing is fixed or dropped silently. No foreign key to
+-- silver.cards: a rejected card is not there. bronze keeps the full original payload.
+CREATE TABLE IF NOT EXISTS silver.quality_issues (
+    run_date  DATE  NOT NULL,
+    card_id   TEXT  NOT NULL,
+    field     TEXT  NOT NULL,   -- e.g. 'name', 'hp', 'cardmarket.trend'
+    value     TEXT,             -- the bad value, NULL if it was missing
+    rule      TEXT  NOT NULL,   -- what was expected
+    action    TEXT  NOT NULL CHECK (action IN ('card rejected', 'value set to NULL')),
+    PRIMARY KEY (run_date, card_id, field)
+);
+
+-- Cleaning functions used by silver_transform.sql. They return NULL instead of failing.
+
+-- Text: trimmed, inner spaces collapsed, empty -> NULL. Casing is kept as the source writes it.
+CREATE OR REPLACE FUNCTION silver.clean_text(value TEXT) RETURNS TEXT
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT NULLIF(btrim(regexp_replace(value, '\s+', ' ', 'g')), '')
+$$;
+
+-- Price: a number >= 0 (0 is how the source says "no sales").
+CREATE OR REPLACE FUNCTION silver.clean_price(value TEXT) RETURNS NUMERIC
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN value ~ '^\d+(\.\d+)?$' THEN value::numeric END
+$$;
+
+-- Whole number from 1 to 9999 (hit points, cards in a set).
+CREATE OR REPLACE FUNCTION silver.clean_count(value TEXT) RETURNS INTEGER
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN value ~ '^\d{1,4}$' AND value !~ '^0+$' THEN value::int END
+$$;
+
+-- dexId: a non-empty list of Pokédex numbers; anything else -> NULL.
+CREATE OR REPLACE FUNCTION silver.clean_dex_ids(value JSONB) RETURNS INTEGER[]
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN count(*) > 0 AND count(*) = count(silver.clean_count(e))
+                THEN array_agg(DISTINCT silver.clean_count(e)) END
+    FROM jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof(value) = 'array' THEN value ELSE '[]'::jsonb END) AS e
+$$;

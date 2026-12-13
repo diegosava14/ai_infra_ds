@@ -19,6 +19,78 @@ FROM bronze.raw_cards
 WHERE run_date IN (SELECT run_date FROM _dates)
 ORDER BY run_date, card_id, dex_id;
 
+-- 2b. Quality checks. A card without a required field is rejected; a bad optional value becomes
+--     NULL and the card stays. Both are recorded in silver.quality_issues.
+DELETE FROM silver.quality_issues WHERE run_date IN (SELECT run_date FROM _dates);
+
+INSERT INTO silver.quality_issues (run_date, card_id, field, value, rule, action)
+SELECT c.run_date, c.card_id, r.field, r.value, r.rule, r.action
+FROM _cards AS c
+CROSS JOIN LATERAL (VALUES
+    ('name', c.payload->>'name', 'required text', 'card rejected',
+        silver.clean_text(c.payload->>'name') IS NULL),
+    ('set.id', c.payload->'set'->>'id', 'required text', 'card rejected',
+        silver.clean_text(c.payload->'set'->>'id') IS NULL),
+    ('set.name', c.payload->'set'->>'name', 'required text', 'card rejected',
+        silver.clean_text(c.payload->'set'->>'name') IS NULL),
+    ('dexId', c.payload->>'dexId', 'required list of Pokédex numbers', 'card rejected',
+        silver.clean_dex_ids(c.payload->'dexId') IS NULL),
+    ('hp', c.payload->>'hp', 'whole number from 1 to 9999', 'value set to NULL',
+        c.payload->>'hp' IS NOT NULL AND silver.clean_count(c.payload->>'hp') IS NULL),
+    ('image', c.payload->>'image', 'https URL', 'value set to NULL',
+        silver.clean_text(c.payload->>'image') !~ '^https://\S+$')
+) AS r (field, value, rule, action, failed)
+WHERE r.failed;
+
+-- Every price of the processed cards as text, one row per market, variant and field.
+CREATE TEMP TABLE _prices ON COMMIT DROP AS
+SELECT c.run_date, c.card_id, 'cardmarket' AS market, v.variant, v.field AS source_field,
+       v.name AS field, m.cm->>v.field AS value, silver.clean_price(m.cm->>v.field) AS price,
+       COALESCE(m.cm->>'unit', 'EUR') AS unit, 'EUR' AS currency
+FROM _cards AS c
+CROSS JOIN LATERAL (SELECT c.payload->'pricing'->'cardmarket' AS cm) AS m
+CROSS JOIN (VALUES
+    ('normal', 'low', 'low'),       ('holo', 'low-holo', 'low'),
+    ('normal', 'trend', 'trend'),   ('holo', 'trend-holo', 'trend'),
+    ('normal', 'avg1', 'avg1'),     ('holo', 'avg1-holo', 'avg1'),
+    ('normal', 'avg7', 'avg7'),     ('holo', 'avg7-holo', 'avg7'),
+    ('normal', 'avg30', 'avg30'),   ('holo', 'avg30-holo', 'avg30')
+) AS v (variant, field, name)
+WHERE jsonb_typeof(m.cm) = 'object' AND m.cm->>v.field IS NOT NULL
+UNION ALL
+SELECT c.run_date, c.card_id, 'tcgplayer', t.key, t.key || '.' || v.field,
+       v.name, t.value->>v.field, silver.clean_price(t.value->>v.field),
+       COALESCE(c.payload->'pricing'->'tcgplayer'->>'unit', 'USD'), 'USD'
+FROM _cards AS c
+CROSS JOIN LATERAL jsonb_each(
+    CASE WHEN jsonb_typeof(c.payload->'pricing'->'tcgplayer') = 'object'
+         THEN c.payload->'pricing'->'tcgplayer' ELSE '{}'::jsonb END) AS t
+CROSS JOIN (VALUES ('lowPrice', 'low'), ('midPrice', 'mid'),
+                   ('highPrice', 'high'), ('marketPrice', 'market_price')) AS v (field, name)
+WHERE jsonb_typeof(t.value) = 'object' AND t.value->>v.field IS NOT NULL;
+
+INSERT INTO silver.quality_issues (run_date, card_id, field, value, rule, action)
+SELECT run_date, card_id, market || '.' || source_field, value, 'number >= 0', 'value set to NULL'
+FROM _prices WHERE price IS NULL
+UNION ALL
+SELECT DISTINCT run_date, card_id, market || '.unit', unit, 'prices in ' || currency, 'value set to NULL'
+FROM _prices WHERE unit <> currency;
+
+DELETE FROM _prices WHERE price IS NULL OR unit <> currency;
+
+-- From here on, only cards that passed.
+CREATE TEMP TABLE _rejected ON COMMIT DROP AS
+SELECT DISTINCT run_date, card_id FROM silver.quality_issues
+WHERE action = 'card rejected' AND run_date IN (SELECT run_date FROM _dates);
+
+CREATE TEMP TABLE _checked ON COMMIT DROP AS
+SELECT run_date, count(*) AS cards,
+       count(*) FILTER (WHERE (run_date, card_id) IN (SELECT run_date, card_id FROM _rejected)) AS rejected
+FROM _cards GROUP BY run_date;
+
+DELETE FROM _cards  WHERE (run_date, card_id) IN (SELECT run_date, card_id FROM _rejected);
+DELETE FROM _prices WHERE (run_date, card_id) IN (SELECT run_date, card_id FROM _rejected);
+
 -- 3. Pokémon: every dexId in bronze, named from PokéAPI when available.
 INSERT INTO silver.pokemon (dex_id, name)
 SELECT d.dex_id,
@@ -26,8 +98,8 @@ SELECT d.dex_id,
         FROM jsonb_array_elements(p.payload->'names') AS n
         WHERE n->'language'->>'name' = 'en'
         LIMIT 1)
-FROM (SELECT DISTINCT e::int AS dex_id
-      FROM bronze.raw_cards, jsonb_array_elements_text(payload->'dexId') AS e) AS d
+FROM (SELECT DISTINCT unnest(silver.clean_dex_ids(payload->'dexId')) AS dex_id
+      FROM bronze.raw_cards) AS d
 LEFT JOIN bronze.raw_pokemon AS p USING (dex_id)
 ON CONFLICT (dex_id) DO UPDATE
     SET name = EXCLUDED.name, loaded_at = now()
@@ -35,14 +107,14 @@ ON CONFLICT (dex_id) DO UPDATE
 
 -- 4. Sets: inserted once; first_seen moves back if an older date is processed later.
 INSERT INTO silver.sets (set_id, name, card_count_total, card_count_official, first_seen)
-SELECT DISTINCT ON (payload->'set'->>'id')
-       payload->'set'->>'id',
-       payload->'set'->>'name',
-       (payload->'set'->'cardCount'->>'total')::int,
-       (payload->'set'->'cardCount'->>'official')::int,
+SELECT DISTINCT ON (silver.clean_text(payload->'set'->>'id'))
+       silver.clean_text(payload->'set'->>'id'),
+       silver.clean_text(payload->'set'->>'name'),
+       silver.clean_count(payload->'set'->'cardCount'->>'total'),
+       silver.clean_count(payload->'set'->'cardCount'->>'official'),
        run_date
 FROM _cards
-ORDER BY payload->'set'->>'id', run_date
+ORDER BY silver.clean_text(payload->'set'->>'id'), run_date
 ON CONFLICT (set_id) DO UPDATE
     SET first_seen = LEAST(silver.sets.first_seen, EXCLUDED.first_seen);
 
@@ -53,18 +125,19 @@ INSERT INTO silver.cards (card_id, name, set_id, local_id, category, rarity, hp,
                           image_url, first_seen, last_seen)
 SELECT DISTINCT ON (card_id)
        card_id,
-       payload->>'name',
-       payload->'set'->>'id',
-       payload->>'localId',
-       payload->>'category',
-       payload->>'rarity',
-       (payload->>'hp')::int,
+       silver.clean_text(payload->>'name'),
+       silver.clean_text(payload->'set'->>'id'),
+       silver.clean_text(payload->>'localId'),
+       silver.clean_text(payload->>'category'),
+       silver.clean_text(payload->>'rarity'),
+       silver.clean_count(payload->>'hp'),
        CASE WHEN jsonb_typeof(payload->'types') = 'array'
-            THEN ARRAY(SELECT jsonb_array_elements_text(payload->'types')) END,
-       payload->>'stage',
+            THEN ARRAY(SELECT silver.clean_text(t) FROM jsonb_array_elements_text(payload->'types') AS t) END,
+       silver.clean_text(payload->>'stage'),
        -- first day that has an image: several dates can be processed at once
-       first_value(NULLIF(payload->>'image', '')) OVER (
-           PARTITION BY card_id ORDER BY NULLIF(payload->>'image', '') IS NULL, run_date),
+       first_value(substring(silver.clean_text(payload->>'image') FROM '^https://\S+$')) OVER (
+           PARTITION BY card_id
+           ORDER BY substring(silver.clean_text(payload->>'image') FROM '^https://\S+$') IS NULL, run_date),
        min(run_date) OVER (PARTITION BY card_id),
        max(run_date) OVER (PARTITION BY card_id)
 FROM _cards
@@ -76,41 +149,28 @@ ON CONFLICT (card_id) DO UPDATE
 
 -- 6. Card <-> Pokémon bridge.
 INSERT INTO silver.card_pokemon (card_id, dex_id)
-SELECT DISTINCT card_id, e::int
-FROM _cards, jsonb_array_elements_text(payload->'dexId') AS e
+SELECT DISTINCT card_id, unnest(silver.clean_dex_ids(payload->'dexId'))
+FROM _cards
 ON CONFLICT DO NOTHING;
 
 -- 7. Prices of the processed dates: replaced, never appended twice.
 DELETE FROM silver.card_prices WHERE price_date IN (SELECT run_date FROM _dates);
 
--- 7a. Cardmarket (EUR): a 'normal' row and, when any -holo field is set, a 'holo' row.
+--    One row per market and variant that has at least one price:
+--    Cardmarket (EUR) has 'normal' and 'holo'; TCGPlayer (USD) has its own variant names.
 INSERT INTO silver.card_prices (card_id, price_date, market, variant, currency,
-                                low, trend, avg1, avg7, avg30)
-SELECT c.card_id, c.run_date, 'cardmarket', v.variant, 'EUR', v.low, v.trend, v.avg1, v.avg7, v.avg30
-FROM _cards AS c
-CROSS JOIN LATERAL (SELECT c.payload->'pricing'->'cardmarket' AS cm) AS x
-CROSS JOIN LATERAL (VALUES
-    ('normal', (x.cm->>'low')::numeric, (x.cm->>'trend')::numeric, (x.cm->>'avg1')::numeric,
-               (x.cm->>'avg7')::numeric, (x.cm->>'avg30')::numeric),
-    ('holo',   (x.cm->>'low-holo')::numeric, (x.cm->>'trend-holo')::numeric, (x.cm->>'avg1-holo')::numeric,
-               (x.cm->>'avg7-holo')::numeric, (x.cm->>'avg30-holo')::numeric)
-) AS v (variant, low, trend, avg1, avg7, avg30)
-WHERE jsonb_typeof(x.cm) = 'object'
-  AND num_nonnulls(v.low, v.trend, v.avg1, v.avg7, v.avg30) > 0;
-
--- 7b. TCGPlayer (USD): one row per variant object (keys other than unit / updated).
-INSERT INTO silver.card_prices (card_id, price_date, market, variant, currency,
-                                low, mid, high, market_price)
-SELECT c.card_id, c.run_date, 'tcgplayer', t.key, 'USD',
-       (t.value->>'lowPrice')::numeric, (t.value->>'midPrice')::numeric,
-       (t.value->>'highPrice')::numeric, (t.value->>'marketPrice')::numeric
-FROM _cards AS c
-CROSS JOIN LATERAL jsonb_each(
-    CASE WHEN jsonb_typeof(c.payload->'pricing'->'tcgplayer') = 'object'
-         THEN c.payload->'pricing'->'tcgplayer' ELSE '{}'::jsonb END) AS t
-WHERE jsonb_typeof(t.value) = 'object'
-  AND num_nonnulls(t.value->>'lowPrice', t.value->>'midPrice',
-                   t.value->>'highPrice', t.value->>'marketPrice') > 0;
+                                low, mid, high, market_price, trend, avg1, avg7, avg30)
+SELECT card_id, run_date, market, variant, currency,
+       max(price) FILTER (WHERE field = 'low'),
+       max(price) FILTER (WHERE field = 'mid'),
+       max(price) FILTER (WHERE field = 'high'),
+       max(price) FILTER (WHERE field = 'market_price'),
+       max(price) FILTER (WHERE field = 'trend'),
+       max(price) FILTER (WHERE field = 'avg1'),
+       max(price) FILTER (WHERE field = 'avg7'),
+       max(price) FILTER (WHERE field = 'avg30')
+FROM _prices
+GROUP BY card_id, run_date, market, variant, currency;
 
 -- 8. has_price: does the card have a price row on the last day it was seen?
 UPDATE silver.cards AS c

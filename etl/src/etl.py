@@ -78,9 +78,10 @@ def main() -> int:
         if name == "silver":
             log.info(
                 "silver summary: dates %s, %d cards (%d with price), %d price rows, "
-                "%d Pokémon (%d without name), %d sets",
+                "%d Pokémon (%d without name), %d sets, %d cards rejected, %d bad values set to NULL",
                 ", ".join(result["dates_processed"]) or "none", result["cards"], result["cards_with_price"],
                 result["price_rows"], result["pokemon"], result["pokemon_unnamed"], result["sets"],
+                result["cards_rejected"], result["values_nulled"],
             )
 
         if name == "gold":
