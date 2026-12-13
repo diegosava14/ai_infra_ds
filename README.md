@@ -25,8 +25,9 @@ PokéAPI     ──►  │          + Pokédex names (only missing numbers)    
 
 - **`etl`**: Python 3.12 image (`etl/Dockerfile`). Dependencies are installed with [uv](https://docs.astral.sh/uv/) from `etl/uv.lock`, so every build gets exactly the same package versions. Runs once and exits.
 - **`db`**: official `postgres:16` image. Data is kept in the named volume `pgdata`.
+- **`model`**: Python 3.12 image (`model/Dockerfile`). Trains the price model on gold and writes `ml.model_runs` and `ml.predictions`. Runs once after the ETL and exits; see [`model/README.md`](model/README.md).
 - **`viz`**: Streamlit dashboard (`viz/Dockerfile`). Long-running, published on `localhost:8501`. Read-only: it never writes to the database.
-- The ETL and viz wait until Postgres is healthy before starting.
+- Every service waits until Postgres is healthy; the model waits for the ETL to finish, and viz for the model.
 
 ## Data source
 
@@ -58,13 +59,13 @@ After changing dependencies, rebuild the image with `docker compose build`.
 From the repository root, **one command** runs the whole pipeline and opens the dashboard:
 
 ```bash
-docker compose up -d --build   # db -> etl (bronze, silver, gold) -> viz
+docker compose up -d --build   # db -> etl (bronze, silver, gold) -> model -> viz
 ```
 
 Then open http://localhost:8501. Compose starts the services in order: Postgres first, then the
-ETL once Postgres is healthy, then the dashboard once the ETL **has finished successfully**. If any
-stage fails, the ETL exits with an error and the dashboard is not started; see why with
-`docker compose logs etl`.
+ETL once Postgres is healthy, then the price model once the ETL **has finished successfully**, then
+the dashboard once the model has finished successfully too. If any stage fails, the services after
+it are not started; see why with `docker compose logs etl` or `docker compose logs model`.
 
 A full Gen 4 run takes about 2 minutes (~2,200 cards, ~2,300 HTTP requests). Running it again on
 the same day only takes seconds: Pokémon already extracted today are skipped.
@@ -76,6 +77,8 @@ a day to build up the price history.
 
 ```bash
 docker compose run --rm etl                               # only the pipeline (e.g. the daily update)
+docker compose run --rm model                             # the pipeline, then the price model (no dashboard)
+docker compose run --rm --no-deps model                   # only the price model, on the data already loaded
 docker compose up -d --no-deps viz                        # only the dashboard, with the data already loaded
 docker compose run --rm -e DEX_RANGE=445 etl              # a single Pokémon (quick test)
 docker compose run --rm -e DEX_RANGE=1-493 etl            # Gen 1–4
@@ -225,7 +228,7 @@ ORDER BY total_eur DESC LIMIT 10;
 ## Dashboard (viz)
 
 ```bash
-docker compose up -d viz      # runs the ETL, then starts the dashboard at http://localhost:8501
+docker compose up -d viz      # runs the ETL and the model, then starts the dashboard at http://localhost:8501
 docker compose logs -f viz    # see its logs
 docker compose stop viz       # stop it
 ```
@@ -239,7 +242,7 @@ queries are in [`viz/src/db.py`](viz/src/db.py); [`viz/src/app.py`](viz/src/app.
 | Card explorer | `gold.cards` | ✅ search a Gen 4 Pokémon, list its cards (most expensive first), click one to see the card image, its prices in EUR and USD and its details |
 | Pokémon stock market | `gold.price_evolution` | ✅ top risers and fallers of the latest snapshot: today's Cardmarket price against its 30- or 7-day average, with how many cards rose or fell and the median change |
 | Price evolution | `gold.price_evolution` | ⏳ to do |
-| Predictions | model output | ⏳ to do: the model doesn't write to the database yet |
+| Predictions | `ml.predictions`, `ml.model_runs` | ⏳ to do: the price model's predictions (latest `trained_at`) |
 
 - **Search:** a select box you can type in, so it works as a search bar and only offers
   Pokémon that have cards (all 107 Gen 4 Pokémon, #387–493, have at least one).
@@ -325,13 +328,14 @@ ORDER BY started_at;
 
 ```
 .
-├── docker-compose.yml        # etl + db + viz services, pgdata volume
+├── docker-compose.yml        # db + etl + model + viz services, pgdata volume
 ├── .env.example              # configuration template
 ├── database/
 │   ├── bronze.sql            # bronze schema
 │   ├── silver.sql            # silver schema
 │   ├── silver_transform.sql  # bronze -> silver, SQL run inside Postgres
-│   └── gold.sql              # gold materialized views, built only from silver
+│   ├── gold.sql              # gold materialized views, built only from silver
+│   └── ml.sql                # ml schema: the price model's runs and predictions
 ├── etl/
 │   ├── Dockerfile            # installs dependencies with uv from uv.lock
 │   ├── pyproject.toml        # dependencies: requests, psycopg (dev: pytest)
@@ -351,6 +355,13 @@ ORDER BY started_at;
 │   │       ├── silver.py     # runs database/silver_transform.sql in one transaction
 │   │       └── gold.py       # rebuilds the gold materialized views and checks their keys
 │   └── tests/                # pytest, against a throwaway tcg_test database
+├── model/                    # models on the pipeline's data (see model/README.md)
+│   ├── Dockerfile            # the `model` service: runs src/price.py after the ETL
+│   ├── src/
+│   │   ├── price.py          # price model: gold + bronze -> ml.model_runs, ml.predictions
+│   │   ├── train.py          # type classifier on bronze
+│   │   └── db.py             # Postgres connection
+│   └── tests/                # pytest, no database needed
 ├── viz/
 │   ├── Dockerfile            # Streamlit on port 8501, dependencies with uv from uv.lock
 │   ├── pyproject.toml        # dependencies: streamlit, psycopg, pandas
