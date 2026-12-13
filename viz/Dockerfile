@@ -17,6 +17,10 @@ RUN uv sync --frozen --no-dev --no-install-project
 ENV PATH="/app/.venv/bin:$PATH"
 
 COPY src/ ./src/
+# Our tab icon, installed in Streamlit's own static files so every browser finds it
+# (Safari doesn't show the one page_icon sets; see the script for why)
+COPY scripts/ ./scripts/
+RUN python scripts/install_icon.py src/favicon.png
 # Theme and server settings. Streamlit reads .streamlit/ from the folder it runs in,
 # so it runs from /app (the same as `cd viz && uv run streamlit run src/app.py` locally).
 COPY .streamlit/ ./.streamlit/

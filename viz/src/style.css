@@ -1,0 +1,205 @@
+/* Custom styles for the dashboard, loaded once by app.py with st.html().
+ *
+ * Pokédex of value: hovering a Pokémon brings its card forward and pushes the rest back,
+ * like a magnifying glass over the grid. Pure CSS (no JavaScript):
+ *   - the hovered tile grows and lifts,
+ *   - its neighbours in the same row shrink,
+ *   - the rest of the grid recedes (smaller, paler).
+ * Selectors use Streamlit's stable data-testid attributes, and .st-key-dexgrid, the class
+ * Streamlit gives to st.container(key="dexgrid"), so nothing outside the Pokédex is touched.
+ */
+
+/* One line per tile detail, so every square in a row has the same height
+ * (a long value would wrap and make its tile taller). The full text shows on hover. */
+.st-key-dexgrid .dex-sub {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The "Top card: …" note gets two lines at most, for the same reason */
+.st-key-dexgrid .dex-note {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+/* Only on devices with a real mouse, and only if the user hasn't asked for reduced motion. */
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .st-key-dexgrid [data-testid="stColumn"] {
+    transition:
+      transform 0.45s cubic-bezier(0.22, 1, 0.36, 1),  /* fast start, soft landing */
+      opacity 0.35s ease,
+      filter 0.35s ease;
+    transform-origin: center center;
+    position: relative;
+  }
+
+  .st-key-dexgrid .dex-tile {
+    transition: box-shadow 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .st-key-dexgrid .dex-cover {
+    transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  /* While any tile is hovered, the whole grid steps back... */
+  .st-key-dexgrid:has([data-testid="stColumn"]:hover) [data-testid="stColumn"] {
+    transform: scale(0.96);
+    opacity: 0.55;
+    filter: saturate(0.6);
+  }
+
+  /* ...its neighbours in the same row shrink a little more (left, then right)... */
+  .st-key-dexgrid [data-testid="stColumn"]:has(+ [data-testid="stColumn"]:hover),
+  .st-key-dexgrid [data-testid="stColumn"]:hover + [data-testid="stColumn"] {
+    transform: scale(0.9) !important;
+    opacity: 0.7 !important;
+  }
+
+  /* ...and the hovered one comes forward, above the others. */
+  .st-key-dexgrid [data-testid="stColumn"]:hover {
+    transform: scale(1.16) translateY(-6px) !important;
+    opacity: 1 !important;
+    filter: none !important;
+    z-index: 10;
+  }
+
+  .st-key-dexgrid [data-testid="stColumn"]:hover .dex-tile {
+    box-shadow: 0 18px 36px rgba(31, 45, 31, 0.28), 0 4px 10px rgba(31, 45, 31, 0.18);
+  }
+
+  .st-key-dexgrid [data-testid="stColumn"]:hover .dex-cover {
+    transform: scale(1.04);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Entrance: one orchestrated moment when the page opens (not an effect on every element).
+ *   1. The header comes in, piece by piece: title, subtitle, status line, tabs.
+ *   2. Then the Pokédex cards rise into place in a diagonal wave, top-left to bottom-right.
+ * "backwards" fill: the hidden starting state applies only while waiting; once a card has
+ * arrived the animation leaves no transform behind, so it doesn't fight the hover effect.
+ * ------------------------------------------------------------------------------------------ */
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes rise-in {
+    from { opacity: 0; transform: translateY(12px); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  @keyframes card-in {
+    from { opacity: 0; transform: translateY(18px) scale(0.97); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  /* 1. Header: the first four blocks of the page, 80 ms apart */
+  [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > :nth-child(-n+4) {
+    animation: rise-in 0.6s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  }
+  [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > :nth-child(2) { animation-delay: 80ms; }
+  [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > :nth-child(3) { animation-delay: 160ms; }
+  [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > :nth-child(4) { animation-delay: 240ms; }
+
+  /* 2. Pokédex wave: each card waits 70 ms per row and 35 ms per column.
+   *    --r (row) and --c (column) are set below and inherited by the card. Rows past the
+   *    sixth start with the sixth: they are below the fold, so nobody waits for them. */
+  .st-key-dexgrid [data-testid="stColumn"] > [data-testid="stVerticalBlock"] {
+    animation: card-in 0.55s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation-delay: calc(400ms + var(--r, 0) * 70ms + var(--c, 0) * 35ms);
+  }
+  .st-key-dexgrid > [data-testid="stLayoutWrapper"]:nth-child(2) { --r: 1; }
+  .st-key-dexgrid > [data-testid="stLayoutWrapper"]:nth-child(3) { --r: 2; }
+  .st-key-dexgrid > [data-testid="stLayoutWrapper"]:nth-child(4) { --r: 3; }
+  .st-key-dexgrid > [data-testid="stLayoutWrapper"]:nth-child(5) { --r: 4; }
+  .st-key-dexgrid > [data-testid="stLayoutWrapper"]:nth-child(n+6) { --r: 5; }
+  .st-key-dexgrid [data-testid="stColumn"]:nth-child(2) { --c: 1; }
+  .st-key-dexgrid [data-testid="stColumn"]:nth-child(3) { --c: 2; }
+  .st-key-dexgrid [data-testid="stColumn"]:nth-child(4) { --c: 3; }
+  .st-key-dexgrid [data-testid="stColumn"]:nth-child(5) { --c: 4; }
+  .st-key-dexgrid [data-testid="stColumn"]:nth-child(6) { --c: 5; }
+  .st-key-dexgrid [data-testid="stColumn"]:nth-child(7) { --c: 6; }
+}
+
+/* ------------------------------------------------------------------------------------------ *
+ * Card explorer: picking a card in the table reveals it.
+ *   1. The card turns in from a slight angle and settles (3D, with perspective).
+ *   2. Its image goes from blurred to sharp (blur-up: the small image first, the big one on top).
+ *   3. A soft light sweeps once across it, like the shine on a holo card.
+ *   4. Its name, prices and details come in one after the other from the right.
+ * Each pick creates new keyed containers (app.py), so this plays once per card.
+ * ------------------------------------------------------------------------------------------ */
+/* The card's frame: the small blurred image underneath, the full one on top (both always,
+ * also with reduced motion). */
+.cardview-frame {
+  position: relative;
+  aspect-ratio: 63 / 88;
+  border-radius: 0.6rem;
+  overflow: hidden;
+  box-shadow: 0 10px 28px rgba(31, 45, 31, 0.22);
+}
+.cardview-frame img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.cardview-low {
+  filter: blur(8px);
+  transform: scale(1.06);  /* hides the soft edge the blur leaves */
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes card-reveal {
+    from { opacity: 0; transform: perspective(1000px) rotateY(-10deg) translateY(10px) scale(0.97); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  @keyframes card-sharpen {
+    from { opacity: 0; }
+    to   { opacity: 1; }
+  }
+
+  @keyframes card-shine {
+    from { transform: translateX(-120%) skewX(-18deg); }
+    to   { transform: translateX(220%) skewX(-18deg); }
+  }
+
+  @keyframes info-in {
+    from { opacity: 0; transform: translateX(14px); }
+    to   { opacity: 1; transform: none; }
+  }
+
+  /* 1. The card settles in slowly: 1.1 s with a gentle ease-out (no sudden jump at the start) */
+  [class*="st-key-cardview_img_"] {
+    animation: card-reveal 1.1s cubic-bezier(0.33, 1, 0.68, 1) backwards;
+    transform-origin: 50% 60%;
+  }
+  /* 2. The sharp image fades in over the blurred one, from 0.35 s to 1.25 s */
+  [class*="st-key-cardview_img_"] .cardview-high {
+    animation: card-sharpen 0.9s ease-out 0.35s backwards;
+  }
+  /* 3. Then a soft light sweeps once across it, like the shine on a holo card */
+  [class*="st-key-cardview_img_"] .cardview-frame::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    width: 45%;
+    pointer-events: none;
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.4), transparent);
+    transform: translateX(-120%) skewX(-18deg);
+    animation: card-shine 1.3s ease-in-out 1s backwards;
+  }
+
+  [class*="st-key-cardview_info_"] > * {
+    animation: info-in 0.7s cubic-bezier(0.33, 1, 0.68, 1) backwards;
+  }
+  [class*="st-key-cardview_info_"] > :nth-child(1) { animation-delay: 250ms; }
+  [class*="st-key-cardview_info_"] > :nth-child(2) { animation-delay: 340ms; }
+  [class*="st-key-cardview_info_"] > :nth-child(3) { animation-delay: 430ms; }
+  [class*="st-key-cardview_info_"] > :nth-child(4) { animation-delay: 520ms; }
+  [class*="st-key-cardview_info_"] > :nth-child(5) { animation-delay: 610ms; }
+  [class*="st-key-cardview_info_"] > :nth-child(n+6) { animation-delay: 700ms; }
+}

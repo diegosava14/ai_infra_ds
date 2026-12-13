@@ -24,6 +24,10 @@ yellowTextColor = "#5a3e2b"
 # Categorical colours for future charts (same order as the notebooks' cluster colours)
 chartCategoricalColors = ["#3e5c3b", "#d9a95b", "#5a3e2b", "#9fb487", "#a8743f", "#1f2d1f", "#7c8f6a"]
 
+[client]
+# Hide Streamlit's developer menu and "Deploy" button: the dashboard is a finished app, not a dev tool
+toolbarMode = "minimal"
+
 [server]
 headless = true
 

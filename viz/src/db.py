@@ -1,7 +1,9 @@
-"""Read-only access to the gold layer.
+"""Read-only access to the gold layer and to the price model's output.
 
-The dashboard reads ONLY from gold (medallion architecture: gold is the layer
-shaped for the dashboard). Every query lives here, so app.py only draws.
+The dashboard reads the data from gold (medallion architecture: gold is the layer
+shaped for the dashboard) and the model's results from the ml schema, which the
+model container writes from gold. It never reads bronze or silver. Every query
+lives here, so app.py only draws.
 """
 
 import os
@@ -38,6 +40,18 @@ def table_exists(qualified_name: str) -> bool:
     """True if e.g. 'gold.cards' exists (tables and materialized views)."""
     df = query("SELECT to_regclass(%s) IS NOT NULL AS ok", (qualified_name,))
     return bool(df.loc[0, "ok"])
+
+
+def pipeline_status() -> pd.Series:
+    """What the dashboard is showing: latest price day, cards in gold and how many have a price."""
+    return query(
+        """
+        SELECT (SELECT max(price_date) FROM gold.price_evolution) AS price_date,
+               count(*)                                           AS cards,
+               count(price_eur)                                   AS priced
+        FROM gold.cards
+        """
+    ).iloc[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -218,3 +232,135 @@ def pokedex() -> pd.DataFrame:
         """,
         GEN4 * 3,
     )
+
+
+# --------------------------------------------------------------------------- #
+# Price model (ml.model_runs + ml.predictions, written by the model container)
+# --------------------------------------------------------------------------- #
+def latest_model_run() -> pd.Series | None:
+    """The most recent model run (one row per model_version), or None if the model never ran."""
+    if not (table_exists("ml.model_runs") and table_exists("ml.predictions")):
+        return None
+    df = query(
+        """
+        SELECT model_version, trained_at, price_date, price_window_days, cards_used,
+               cards_trained, r2_log::float8 AS r2_log, median_abs_eur::float8 AS median_abs_eur,
+               within_2x::float8 AS within_2x, baseline_r2_log::float8 AS baseline_r2_log
+        FROM ml.model_runs
+        ORDER BY trained_at DESC
+        LIMIT 1
+        """
+    )
+    return None if df.empty else df.iloc[0]
+
+
+def predictions(version: str) -> pd.DataFrame:
+    """Every card the model priced, with what it is (from gold.cards): one row per card."""
+    return query(
+        """
+        SELECT p.card_id, c.name, c.set_name, c.rarity, c.image_url,
+               p.actual_eur::float8 AS actual_eur, p.predicted_eur::float8 AS predicted_eur,
+               p.ratio::float8 AS ratio, p.valuation, p.is_outlier
+        FROM ml.predictions AS p
+        JOIN gold.cards AS c USING (card_id)
+        WHERE p.model_version = %s
+        """,
+        (version,),
+    )
+
+
+def surprises(version: str, min_price: float, n: int, over: bool) -> pd.DataFrame:
+    """Cards whose price the model explains worst: most over (or under) their predicted price.
+
+    Leaves out prices gold flags as odd sales (is_outlier) and cheap cards, where a few cents
+    make a huge ratio: either the real or the predicted price must reach min_price.
+    """
+    order = "DESC" if over else "ASC"  # fixed text, never user input
+    return query(
+        f"""
+        SELECT p.card_id, c.name, c.set_name, c.rarity, c.image_url,
+               p.actual_eur::float8 AS actual_eur, p.predicted_eur::float8 AS predicted_eur,
+               p.ratio::float8 AS ratio
+        FROM ml.predictions AS p
+        JOIN gold.cards AS c USING (card_id)
+        WHERE p.model_version = %s
+          AND NOT p.is_outlier
+          AND p.valuation = %s
+          AND greatest(p.actual_eur, p.predicted_eur) >= %s
+        ORDER BY p.ratio {order}, p.card_id
+        LIMIT %s
+        """,
+        (version, "overpriced" if over else "underpriced", min_price, n),
+    )
+
+
+def card_prediction(card_id: str) -> pd.Series | None:
+    """The latest model's prediction for one card, or None (no model yet, or a card without price)."""
+    run = latest_model_run()
+    if run is None:
+        return None
+    df = query(
+        """
+        SELECT predicted_eur::float8 AS predicted_eur, actual_eur::float8 AS actual_eur,
+               ratio::float8 AS ratio, valuation
+        FROM ml.predictions
+        WHERE model_version = %s AND card_id = %s
+        """,
+        (run.model_version, card_id),
+    )
+    return None if df.empty else df.iloc[0]
+
+
+# --------------------------------------------------------------------------- #
+# Prices shared between cards (a TCGdex data issue)
+# --------------------------------------------------------------------------- #
+SHARED_MIN_EUR = 0.25  # below this, prices sit on Cardmarket's floor and coincide by chance
+
+
+def shared_prices() -> dict[str, str]:
+    """Cards whose Cardmarket price is really another card's: {card_id: 'the other card(s)'}.
+
+    TCGdex sometimes links different cards to the same Cardmarket product, so they get the
+    same euro price. gold doesn't keep the product id, but the copy is easy to spot: on the
+    latest day the cards have exactly the same five Cardmarket figures (trend, low, 1-, 7- and
+    30-day averages). Checked against the product ids in bronze on 2026-12-13: from 0.25 € up
+    it finds all 109 cards that share a product, and no other card.
+    """
+    df = query(
+        """
+        WITH latest AS (
+            SELECT pe.card_id, c.name, c.set_name,
+                   pe.price_eur, pe.low_eur, pe.avg1_eur, pe.avg7_eur, pe.avg30_eur
+            FROM gold.price_evolution AS pe
+            JOIN gold.cards AS c USING (card_id)
+            WHERE pe.price_date = (SELECT max(price_date) FROM gold.price_evolution)
+              AND pe.price_eur >= %s
+        )
+        SELECT a.card_id, string_agg(b.name || ' (' || b.set_name || ')', ', ' ORDER BY b.card_id) AS twins
+        FROM latest AS a
+        JOIN latest AS b
+          ON b.card_id <> a.card_id
+         AND (b.price_eur, b.low_eur, b.avg1_eur, b.avg7_eur, b.avg30_eur)
+           = (a.price_eur, a.low_eur, a.avg1_eur, a.avg7_eur, a.avg30_eur)
+        GROUP BY a.card_id
+        """,
+        (SHARED_MIN_EUR,),
+    )
+    return dict(zip(df.card_id, df.twins))
+
+
+# --------------------------------------------------------------------------- #
+# How it works: a few live numbers about the pipeline (from gold and ml only)
+# --------------------------------------------------------------------------- #
+def pipeline_facts() -> pd.Series:
+    """Size of what the pipeline has built: cards, Pokémon, days of prices, price rows."""
+    return query(
+        """
+        SELECT (SELECT count(*) FROM gold.cards)                             AS cards,
+               (SELECT count(DISTINCT dex_id) FROM gold.pokemon_value
+                 WHERE dex_id BETWEEN %s AND %s)                              AS pokemon,
+               (SELECT count(DISTINCT price_date) FROM gold.price_evolution)  AS price_days,
+               (SELECT count(*) FROM gold.price_evolution)                    AS price_rows
+        """,
+        GEN4,
+    ).iloc[0]
