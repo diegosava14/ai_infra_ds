@@ -10,7 +10,21 @@ and loads it into PostgreSQL using a
 | **Bronze** | ✅ Done | Extracts raw card data from the API, saves it as JSON files and loads it unchanged into Postgres |
 | **Silver** | ✅ Done | Turns the raw JSON into clean tables joined by ids: Pokémon, sets, cards, card ↔ Pokémon, prices per day |
 | **Gold** | ✅ Done | Three general-purpose materialized views that the dashboard and the model read: cards, price evolution, value per Pokémon |
-| **Viz** | 🚧 In progress | Streamlit dashboard at http://localhost:8501, reads gold and the model's output. Pokédex of value, card explorer, stock market and predictions done |
+| **Viz** | ✅ Done | Streamlit dashboard at http://localhost:8501, reads gold and the model's output: Pokédex of value, card explorer, stock market and predictions |
+
+## Questions the dashboard answers
+
+Every tab of the dashboard answers one of the project's questions about Generation 4 Pokémon cards:
+
+| Question | Tab | Source |
+|---|---|---|
+| 1. Which Pokémon and cards are the most valuable? | Pokédex of value, Card explorer | `gold.pokemon_value`, `gold.cards` |
+| 2. Which cards are rising or falling? | Pokémon stock market | `gold.price_evolution` |
+| 3. Which cards are over- or under-priced for what they are? | Predictions | `ml.predictions`, `ml.model_runs` (price model) |
+
+Question 2 compares today's price with Cardmarket's own 7- and 30-day averages, so it works without
+waiting for weeks of snapshots. A chart of each card's price over the days we saved would only show
+a few points so far; it can be added once the ETL has run daily for a while.
 
 ## Architecture
 
@@ -242,7 +256,6 @@ queries are in [`viz/src/db.py`](viz/src/db.py); [`viz/src/app.py`](viz/src/app.
 | Pokédex of value | `gold.pokemon_value`, `gold.cards`, `gold.price_evolution` | ✅ which Pokémon are worth the most: a grid of all 107 Gen 4 Pokémon, each with its typical (median) or top price and a thumbnail of the matching card, coloured by value tier; *See cards* opens it in the card explorer |
 | Card explorer | `gold.cards` | ✅ search a Gen 4 Pokémon, list its cards (most expensive first), click one to see the card image, its prices in EUR and USD and its details |
 | Pokémon stock market | `gold.price_evolution` | ✅ top risers and fallers of the latest snapshot: today's Cardmarket price against its 30- or 7-day average, with how many cards rose or fell and the median change |
-| Price evolution | `gold.price_evolution` | ⏳ to do |
 | Predictions | `ml.predictions`, `ml.model_runs`, `gold.cards` | ✅ what makes a card expensive: how much the price model explains (R² vs rarity alone, share within 2×, typical error), real vs expected price for every card, and the cards whose price rarity and set don't explain. The card explorer also shows the model's expected price |
 
 - **Search:** a select box you can type in, so it works as a search bar and only offers

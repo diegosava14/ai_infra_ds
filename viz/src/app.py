@@ -1,6 +1,6 @@
 """Pokémon TCG dashboard (Streamlit). Reads gold and the price model's output (ml schema).
 
-Tabs: Pokédex of value, card explorer, stock market, price evolution, predictions.
+Tabs: Pokédex of value, card explorer, stock market, predictions.
 
 Run locally (with the db container up):  cd viz && uv run streamlit run src/app.py
 """
@@ -57,8 +57,9 @@ def show(value) -> str:
 
 
 TAB_DEX, TAB_EXPLORER = "Pokédex of value", "Card explorer"
-tab_dex, tab_explorer, tab_market, tab_prices, tab_ml = st.tabs(
-    [TAB_DEX, TAB_EXPLORER, "Pokémon stock market", "Price evolution", "Predictions"],
+# One tab per question of the project (README: "Questions the dashboard answers")
+tab_dex, tab_explorer, tab_market, tab_ml = st.tabs(
+    [TAB_DEX, TAB_EXPLORER, "Pokémon stock market", "Predictions"],
     key="tab",
     on_change="rerun",  # tabs keep state, so a click in the Pokédex can open the card explorer
 )
@@ -337,12 +338,6 @@ with tab_market:
             "Left out: cards flagged as outliers in gold (price more than double or less than half "
             "its 7-day average, usually a few odd sales) and cards below the minimum price."
         )
-
-# --------------------------------------------------------------------------- #
-# Next: price evolution (gold.price_evolution) and model output
-# --------------------------------------------------------------------------- #
-with tab_prices:
-    st.info("Coming next: price of a card over time.")
 
 # --------------------------------------------------------------------------- #
 # Price model (ml.model_runs, ml.predictions): what makes a card expensive?
