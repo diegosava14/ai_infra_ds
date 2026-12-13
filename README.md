@@ -186,12 +186,45 @@ the design in [`docs/superpowers/specs/`](docs/superpowers/specs/).
 | `silver.cards` | card | name, set, rarity, HP, types, stage, `has_price`, `first_seen`, `last_seen` | new cards inserted; existing ones only update `has_price` and the dates |
 | `silver.card_pokemon` | card + Pokémon | which Pokémon a card shows (a Tag Team card has two rows) | with each new card |
 | `silver.card_prices` | card + day + market + variant | Cardmarket (EUR): low, trend, avg1, avg7, avg30 · TCGPlayer (USD): low, mid, high, market_price | every run |
+| `silver.quality_issues` | day + card + field | every value that failed a quality check, and what was done with it | every run |
 
 - **Cards without price** are kept, with `has_price = false` (e.g. TCG Pocket cards).
 - **Duplicates:** a card that shows two Pokémon appears twice in bronze but once in `silver.cards`.
 - **Which days:** today, plus any bronze day silver has not processed yet. `--force` reprocesses every day.
 - **Reruns:** a day's prices are replaced, never appended twice. Everything runs in one transaction.
 - **Not in silver:** attacks, weaknesses, resistances and retreat cost; they stay in bronze's JSON.
+
+### Data quality
+
+Every card is checked on its way from bronze to silver. Nothing is dropped or changed silently:
+each problem is a row in `silver.quality_issues` with the original value, the rule and the action.
+
+| Check | Rule | If it fails |
+|---|---|---|
+| Required fields | card name, set id, set name and at least one valid Pokédex number | the card is rejected for that day |
+| Types and ranges | HP is a whole number from 1 to 9999; prices are numbers ≥ 0 | the value becomes NULL, the card stays |
+| Currency | Cardmarket in EUR, TCGPlayer in USD | that market's prices are not loaded |
+| Image | an `https://` URL | the value becomes NULL |
+| Text | trimmed, repeated spaces collapsed, empty text becomes NULL | normalised, not an issue |
+| Whole day | at most 10% of today's cards rejected (once 10 or more are) | the stage fails with a clear message and silver is left untouched |
+
+Rejected cards are not lost: bronze keeps the original payload, so after fixing a rule
+`--stages silver,gold --force` processes them again. Casing is kept as the source writes it, because
+rarities such as `Rare Holo LV.X` are names, not free text. A price of 0 is valid in silver (the source
+uses it for "no sales") and gold reads it as "no data".
+
+```sql
+SELECT run_date, field, rule, action, count(*) FROM silver.quality_issues GROUP BY 1, 2, 3, 4;
+```
+
+On the snapshots checked so far (9, 11 and 13 December 2026, 2,203 cards each) there were no issues.
+
+### Personal data (GDPR)
+
+The project stores no data about users, buyers or sellers: prices are market aggregates. The only
+personal data in the source is the **illustrator's name**, which is public and printed on the card.
+No question of the project needs it, so silver and gold leave it out (data minimisation); it exists only
+inside bronze's raw payload, which is kept unchanged by design.
 
 ## Gold stage
 
