@@ -38,7 +38,10 @@ CROSS JOIN LATERAL (VALUES
     ('hp', c.payload->>'hp', 'whole number from 1 to 9999', 'value set to NULL',
         c.payload->>'hp' IS NOT NULL AND silver.clean_count(c.payload->>'hp') IS NULL),
     ('image', c.payload->>'image', 'https URL', 'value set to NULL',
-        silver.clean_text(c.payload->>'image') !~ '^https://\S+$')
+        silver.clean_text(c.payload->>'image') !~ '^https://\S+$'),
+    ('cardmarket.idProduct', c.payload->'pricing'->'cardmarket'->>'idProduct', 'whole number', 'value set to NULL',
+        c.payload->'pricing'->'cardmarket'->>'idProduct' IS NOT NULL
+        AND silver.clean_id(c.payload->'pricing'->'cardmarket'->>'idProduct') IS NULL)
 ) AS r (field, value, rule, action, failed)
 WHERE r.failed;
 
@@ -129,7 +132,7 @@ SELECT DISTINCT ON (card_id)
        silver.clean_text(payload->'set'->>'id'),
        silver.clean_text(payload->>'localId'),
        silver.clean_text(payload->>'category'),
-       silver.clean_text(payload->>'rarity'),
+       silver.clean_rarity(payload->>'rarity'),
        silver.clean_count(payload->>'hp'),
        CASE WHEN jsonb_typeof(payload->'types') = 'array'
             THEN ARRAY(SELECT silver.clean_text(t) FROM jsonb_array_elements_text(payload->'types') AS t) END,
@@ -145,7 +148,20 @@ ORDER BY card_id, run_date
 ON CONFLICT (card_id) DO UPDATE
     SET first_seen = LEAST(silver.cards.first_seen, EXCLUDED.first_seen),
         last_seen  = GREATEST(silver.cards.last_seen, EXCLUDED.last_seen),
-        image_url  = COALESCE(silver.cards.image_url, EXCLUDED.image_url);
+        image_url  = COALESCE(silver.cards.image_url, EXCLUDED.image_url),
+        rarity     = silver.clean_rarity(silver.cards.rarity);  -- 'None' stored by earlier versions
+
+-- 5b. Cardmarket product: from the latest bronze day that has one, whatever days are being
+--     processed, so a link corrected by TCGdex is picked up and an old one never comes back.
+UPDATE silver.cards AS c
+SET cardmarket_id = l.id
+FROM (SELECT DISTINCT ON (card_id) card_id, p.id
+      FROM bronze.raw_cards
+      CROSS JOIN LATERAL (
+          SELECT silver.clean_id(payload->'pricing'->'cardmarket'->>'idProduct') AS id) AS p
+      WHERE p.id IS NOT NULL
+      ORDER BY card_id, run_date DESC) AS l
+WHERE c.card_id = l.card_id AND c.cardmarket_id IS DISTINCT FROM l.id;
 
 -- 6. Card <-> Pokémon bridge.
 INSERT INTO silver.card_pokemon (card_id, dex_id)

@@ -69,7 +69,12 @@ SELECT card_id,
        round((price_eur / avg7_eur - 1) * 100, 2)       AS pct_vs_avg7,
        round((price_eur / avg30_eur - 1) * 100, 2)      AS pct_vs_avg30,
        -- a few odd sales distort the trend of some cards: leave these out of rankings
-       COALESCE(price_eur > avg7_eur * 2 OR price_eur < avg7_eur / 2, false) AS is_outlier
+       COALESCE(price_eur > avg7_eur * 2 OR price_eur < avg7_eur / 2, false) AS is_outlier,
+       c.cardmarket_id,
+       -- TCGdex links some different cards to one Cardmarket product, so they all get its euro
+       -- price and we cannot tell which card it belongs to: flagged, not removed
+       c.cardmarket_id IS NOT NULL AND price_eur IS NOT NULL
+           AND count(price_eur) OVER (PARTITION BY c.cardmarket_id, price_date) > 1 AS is_shared_price
 FROM eur
 FULL JOIN usd USING (card_id, price_date)
 JOIN silver.cards AS c USING (card_id)
@@ -97,7 +102,9 @@ SELECT c.card_id,
        c.last_seen,
        latest.price_date,
        latest.price_eur,
-       latest.price_usd
+       latest.price_usd,
+       c.cardmarket_id,
+       COALESCE(latest.is_shared_price, false) AS is_shared_price
 FROM silver.cards AS c
 JOIN silver.sets AS s USING (set_id)
 LEFT JOIN (
@@ -109,7 +116,7 @@ LEFT JOIN (
     GROUP BY cp.card_id
 ) AS p USING (card_id)
 LEFT JOIN (
-    SELECT DISTINCT ON (card_id) card_id, price_date, price_eur, price_usd
+    SELECT DISTINCT ON (card_id) card_id, price_date, price_eur, price_usd, is_shared_price
     FROM gold.price_evolution
     ORDER BY card_id, price_date DESC
 ) AS latest USING (card_id);

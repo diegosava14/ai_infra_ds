@@ -155,3 +155,19 @@ def test_replaces_the_plain_views_of_the_first_gold_version(conn, settings):
     build(settings)
 
     assert rows(conn, "SELECT count(*) FROM pg_matviews WHERE schemaname = 'gold'") == [(3,)]
+
+
+def test_cards_linked_to_the_same_cardmarket_product_are_flagged(conn, settings):
+    insert_bronze_card(conn, DAY2, 448, make_card("twin-1", pricing=cm(10, idProduct=7)))
+    insert_bronze_card(conn, DAY2, 448, make_card("twin-2", pricing=cm(10, idProduct=7)))
+    insert_bronze_card(conn, DAY2, 448, make_card("same-price", pricing=cm(10, idProduct=8)))
+    insert_bronze_card(conn, DAY2, 448, make_card("no-id-1", pricing=cm(10)))
+    insert_bronze_card(conn, DAY2, 448, make_card("no-id-2", pricing=tcp(normal=5)))
+    insert_bronze_card(conn, DAY2, 448, make_card("unpriced"))
+
+    build(settings)
+
+    flagged = {"twin-1": 7, "twin-2": 7}
+    for view in ("price_evolution", "cards"):
+        assert dict(rows(conn, f"SELECT card_id, cardmarket_id FROM gold.{view} WHERE is_shared_price")) == flagged
+        assert rows(conn, f"SELECT count(*) FROM gold.{view} WHERE is_shared_price IS NULL") == [(0,)]

@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS silver.sets (
 );
 
 -- One row per card. Static fields keep the values of the first day the card was seen;
--- only has_price, first_seen and last_seen change afterwards.
+-- only cardmarket_id, has_price, first_seen and last_seen change afterwards.
 CREATE TABLE IF NOT EXISTS silver.cards (
     card_id     TEXT     PRIMARY KEY,
     name        TEXT     NOT NULL,
@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS silver.cards (
     types       TEXT[],
     stage       TEXT,
     image_url   TEXT,                              -- TCGdex base URL, NULL if the card has none
+    cardmarket_id INTEGER,                         -- Cardmarket product whose prices TCGdex gives the card
     has_price   BOOLEAN  NOT NULL DEFAULT false,  -- has a price row on its last_seen date
     first_seen  DATE     NOT NULL,
     last_seen   DATE     NOT NULL
@@ -43,6 +44,10 @@ CREATE TABLE IF NOT EXISTS silver.cards (
 -- image_url was added after the first release: add it to databases created before.
 -- It is a base URL: append '/high.png' or '/low.webp' (done in gold, not stored here).
 ALTER TABLE silver.cards ADD COLUMN IF NOT EXISTS image_url TEXT;
+
+-- cardmarket_id was added later too. It is not unique: TCGdex links some different cards to the
+-- same product, so they get the same euro price (gold flags them with is_shared_price).
+ALTER TABLE silver.cards ADD COLUMN IF NOT EXISTS cardmarket_id INTEGER;
 
 -- Bridge: which Pokémon each card shows. A Tag Team card has one row per Pokémon.
 CREATE TABLE IF NOT EXISTS silver.card_pokemon (
@@ -106,6 +111,18 @@ $$;
 CREATE OR REPLACE FUNCTION silver.clean_count(value TEXT) RETURNS INTEGER
 LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE WHEN value ~ '^\d{1,4}$' AND value !~ '^0+$' THEN value::int END
+$$;
+
+-- Rarity: TCGdex writes the text 'None' for cards without a rarity symbol.
+CREATE OR REPLACE FUNCTION silver.clean_rarity(value TEXT) RETURNS TEXT
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT NULLIF(silver.clean_text(value), 'None')
+$$;
+
+-- Product id: a whole number (up to 9 digits).
+CREATE OR REPLACE FUNCTION silver.clean_id(value TEXT) RETURNS INTEGER
+LANGUAGE sql IMMUTABLE AS $$
+    SELECT CASE WHEN value ~ '^\d{1,9}$' THEN value::int END
 $$;
 
 -- dexId: a non-empty list of Pokédex numbers; anything else -> NULL.

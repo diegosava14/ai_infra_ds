@@ -183,7 +183,7 @@ the design in [`docs/superpowers/specs/`](docs/superpowers/specs/).
 |---|---|---|---|
 | `silver.pokemon` | Pokédex number | English name from PokéAPI (NULL until fetched) | every number seen in any card, including other generations on shared cards |
 | `silver.sets` | collection | name, card counts, `first_seen` | new collections only |
-| `silver.cards` | card | name, set, rarity, HP, types, stage, `has_price`, `first_seen`, `last_seen` | new cards inserted; existing ones only update `has_price` and the dates |
+| `silver.cards` | card | name, set, rarity, HP, types, stage, `cardmarket_id`, `has_price`, `first_seen`, `last_seen` | new cards inserted; existing ones only update `cardmarket_id`, `has_price` and the dates |
 | `silver.card_pokemon` | card + Pokémon | which Pokémon a card shows (a Tag Team card has two rows) | with each new card |
 | `silver.card_prices` | card + day + market + variant | Cardmarket (EUR): low, trend, avg1, avg7, avg30 · TCGPlayer (USD): low, mid, high, market_price | every run |
 | `silver.quality_issues` | day + card + field | every value that failed a quality check, and what was done with it | every run |
@@ -204,8 +204,8 @@ each problem is a row in `silver.quality_issues` with the original value, the ru
 | Required fields | card name, set id, set name and at least one valid Pokédex number | the card is rejected for that day |
 | Types and ranges | HP is a whole number from 1 to 9999; prices are numbers ≥ 0 | the value becomes NULL, the card stays |
 | Currency | Cardmarket in EUR, TCGPlayer in USD | that market's prices are not loaded |
-| Image | an `https://` URL | the value becomes NULL |
-| Text | trimmed, repeated spaces collapsed, empty text becomes NULL | normalised, not an issue |
+| Image and Cardmarket id | an `https://` URL; a whole number | the value becomes NULL |
+| Text | trimmed, repeated spaces collapsed, empty text becomes NULL, as does the rarity `None` (TCGdex's text for cards without a rarity symbol) | normalised, not an issue |
 | Whole day | at most 10% of today's cards rejected (once 10 or more are) | the stage fails with a clear message and silver is left untouched |
 
 Rejected cards are not lost: bronze keeps the original payload, so after fixing a rule
@@ -243,6 +243,7 @@ Instead of one table per chart there are three general-purpose **materialized vi
 - **Reference price:** `price_eur` is Cardmarket's `trend` (normal variant). `price_usd` is TCGPlayer's market price for the cheapest variant. Each stays in its own currency; nothing is converted.
 - **Changes (%):** `pct_vs_prev` compares with the previous day *we have* (`prev_date`), which may not be yesterday. `pct_vs_avg7` and `pct_vs_avg30` compare with Cardmarket's own averages, so they work from the first day.
 - **Outliers:** `is_outlier` is true when the price is more than double or less than half its 7-day average (a few odd sales distort it, about 4% of cards). Filter them out of rankings.
+- **Shared prices:** `is_shared_price` is true when TCGdex links the card to the same Cardmarket product (`cardmarket_id`) as another card, so both show the same euro price, e.g. the Common and the Secret Rare Piplup of Cosmic Eclipse (142 cards, 64 products). The source does not say which card the price belongs to, so they are flagged, not corrected. TCGPlayer links are far more reliable (2 shared products out of 1,736), so `price_usd` is the better price for these cards.
 - **Tag Team cards** count for each of their Pokémon in `gold.pokemon_value`, so don't add that view up across Pokémon.
 - **Sets:** we only have Gen 4 Pokémon, around 10% of a typical set, so a sum per set is not the value of the set.
 
