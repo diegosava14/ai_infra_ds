@@ -1,12 +1,13 @@
-"""Pokémon TCG dashboard (Streamlit). Reads only from the gold layer.
+"""Pokémon TCG dashboard (Streamlit). Reads gold and the price model's output (ml schema).
 
-Card explorer: search a Gen 4 Pokémon, list its cards, click one to see it.
+Tabs: Pokédex of value, card explorer, stock market, price evolution, predictions.
 
 Run locally (with the db container up):  cd viz && uv run streamlit run src/app.py
 """
 
 from html import escape
 
+import altair as alt
 import pandas as pd
 import psycopg
 import streamlit as st
@@ -39,6 +40,16 @@ with st.sidebar:
     if st.button("Refresh data"):
         st.cache_data.clear()
         st.rerun()
+
+# Price model labels, used in the card explorer and the Predictions tab.
+# One colour per label, from the palette and checked for colour blindness: green and ochre
+# differ in lightness too, and "fair" is a neutral beige so the surprises stand out.
+VALUATION = {  # label -> (colour, text shown)
+    "underpriced": ("#356b2f", "Cheaper than expected"),
+    "fair": ("#c9c2b1", "Fair"),
+    "overpriced": ("#c27a18", "Pricier than expected"),
+}
+
 
 def show(value) -> str:
     """A cell for display: '–' when missing (None or NaN; NaN is truthy, so `or` misses it)."""
@@ -230,6 +241,14 @@ with tab_explorer:
                 st.subheader(card["name"])
                 st.metric("Cardmarket (EUR)", f"{card.price_eur:.2f} €" if pd.notna(card.price_eur) else "–")
                 st.metric("TCGPlayer (USD)", f"${card.price_usd:.2f}" if pd.notna(card.price_usd) else "–")
+                pred = db.card_prediction(card.card_id)
+                if pred is not None:  # the price model's view of this card (see the Predictions tab)
+                    colour, label = VALUATION[pred.valuation]
+                    st.markdown(
+                        f"**Model expects:** {pred.predicted_eur:,.2f} €  \n"
+                        f"<span style='border-left:4px solid {colour};padding-left:0.4rem'>{label}</span>",
+                        unsafe_allow_html=True,
+                    )
                 st.markdown(
                     f"**Set:** {show(card.set_name)}  \n"
                     f"**Rarity:** {show(card.rarity)}  \n"
@@ -325,5 +344,170 @@ with tab_market:
 with tab_prices:
     st.info("Coming next: price of a card over time.")
 
+# --------------------------------------------------------------------------- #
+# Price model (ml.model_runs, ml.predictions): what makes a card expensive?
+# --------------------------------------------------------------------------- #
+OVER, UNDER = ("#8a5410", "#f6ead6"), ("#356b2f", "#e4e8dc")  # badge text, background
+
+
+def times_badge(ratio: float) -> str:
+    """How many times the real price is over (or under) the predicted one, e.g. ×12.3 or ÷8.1."""
+    fg, bg = OVER if ratio >= 1 else UNDER
+    times = ratio if ratio >= 1 else 1 / ratio
+    times_txt = f"{times:,.0f}" if times >= 10 else f"{times:.1f}"  # ×2,001 but ×3.4
+    text = f"× {times_txt}" if ratio >= 1 else f"÷ {times_txt}"
+    return (
+        f"<span style='color:{fg};background:{bg};padding:0.15rem 0.5rem;"
+        f"border-radius:0.5rem;font-weight:700;white-space:nowrap'>{text}</span>"
+    )
+
+
+def surprise_row(rank: int, card) -> None:
+    """One card the model can't explain: thumbnail, card, real vs expected price."""
+    with st.container(border=True):
+        img, text, value = st.columns([1, 4, 2], vertical_alignment="center")
+        if pd.notna(card.image_url):
+            img.image(card.image_url.replace("/high.png", "/low.webp"), width="stretch")
+        else:  # keep the row's shape when TCGdex has no image
+            img.markdown(
+                "<div style='aspect-ratio:63/88;border:1px dashed #7c8f6a;border-radius:0.3rem;"
+                "display:flex;align-items:center;justify-content:center;font-size:0.65rem;opacity:0.7;"
+                "text-align:center'>no image</div>",
+                unsafe_allow_html=True,
+            )
+        text.markdown(
+            f"**{rank}. {escape(card['name'])}**  \n"
+            f"<span style='opacity:0.7;font-size:0.85rem'>{escape(card.set_name)} · {show(card.rarity)}</span>",
+            unsafe_allow_html=True,
+        )
+        value.markdown(
+            f"<div style='text-align:right'>{times_badge(card.ratio)}<br>"
+            f"<span style='font-size:0.95rem;font-weight:600'>{card.actual_eur:,.2f} €</span><br>"
+            f"<span style='opacity:0.6;font-size:0.8rem;white-space:nowrap'>expected {card.predicted_eur:,.2f} €</span></div>",
+            unsafe_allow_html=True,
+        )
+
+
+def actual_vs_predicted(df: pd.DataFrame) -> alt.LayerChart:
+    """Scatter of real vs predicted price (log-log) with the 'fair' band: y = x, 2x and x/2."""
+    lo = max(0.01, min(df.actual_eur.min(), df.predicted_eur.min()))
+    hi = max(df.actual_eur.max(), df.predicted_eur.max())
+    xs = [lo, hi]
+    guides = pd.DataFrame(
+        [{"x": x, "y": x * k, "line": name} for k, name in [(1, "same price"), (2, "2× expected"), (0.5, "½ expected")] for x in xs]
+    )
+    scale = alt.Scale(type="log", domain=[lo, hi], nice=False)
+    # one grid line and label per power of ten: the default log axis draws a dense mesh
+    ticks = [v for v in [0.01, 0.1, 1, 10, 100, 1000, 10000] if lo <= v <= hi]
+    axis = dict(values=ticks, format="~g")
+    lines = (
+        alt.Chart(guides)
+        .mark_line(strokeWidth=1.5, color="#7c8f6a")
+        .encode(
+            x=alt.X("x:Q", scale=scale),
+            y=alt.Y("y:Q", scale=scale),
+            detail="line:N",
+            strokeDash=alt.condition(alt.datum.line == "same price", alt.value([1, 0]), alt.value([5, 4])),
+        )
+    )
+    order = list(VALUATION)
+    points = (
+        alt.Chart(df.assign(label=df.valuation.map(lambda v: VALUATION[v][1])))
+        .mark_circle(size=46, opacity=0.8, stroke="#f7f5ef", strokeWidth=1)
+        .encode(
+            x=alt.X("predicted_eur:Q", scale=scale, axis=alt.Axis(**axis), title="Price the model expects (€, log scale)"),
+            y=alt.Y("actual_eur:Q", scale=scale, axis=alt.Axis(**axis), title="Real price (€, log scale)"),
+            color=alt.Color(
+                "label:N",
+                scale=alt.Scale(domain=[VALUATION[v][1] for v in order], range=[VALUATION[v][0] for v in order]),
+                legend=alt.Legend(title=None, orient="top"),
+            ),
+            # draw "fair" first, so the surprises sit on top
+            order=alt.Order("rank:Q"),
+            tooltip=[
+                alt.Tooltip("name:N", title="Card"),
+                alt.Tooltip("set_name:N", title="Set"),
+                alt.Tooltip("rarity:N", title="Rarity"),
+                alt.Tooltip("actual_eur:Q", title="Real €", format=",.2f"),
+                alt.Tooltip("predicted_eur:Q", title="Expected €", format=",.2f"),
+                alt.Tooltip("ratio:Q", title="Real / expected", format=",.2f"),
+            ],
+        )
+        .transform_calculate(rank="datum.valuation == 'fair' ? 0 : 1")
+    )
+    return (
+        alt.layer(lines, points)
+        .properties(height=520)
+        .configure_axis(grid=True, gridColor="#ece7dc", domainColor="#d9d2c3", tickColor="#d9d2c3",
+                        labelColor="#1f2d1f", titleColor="#1f2d1f")
+        .configure_view(stroke=None)
+    )
+
+
 with tab_ml:
-    st.info("Coming next: the type classifier's results, once the model writes them to the database.")
+    st.markdown("#### What makes a card expensive?")
+    run = db.latest_model_run()
+    if run is None:
+        st.info(
+            "The price model hasn't run yet. Run the whole pipeline with `docker compose up -d --build`, "
+            "or only the model with `docker compose run --rm --no-deps model`."
+        )
+    else:
+        st.caption(
+            "Boris's price model predicts what a card should cost from what it is (rarity, set, age, "
+            "Pokémon, print…) and compares it with its real Cardmarket price. Each card is predicted by "
+            "a model that never saw its price."
+        )
+
+        # ① How much can we trust it?
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Price explained (R²)", f"{run.r2_log:.2f}", f"rarity alone: {run.baseline_r2_log:.2f}",
+                  delta_color="off", delta_arrow="off",
+                  help="Share of the variation in (log) price the model explains. The baseline predicts "
+                       "every card at the typical price of its rarity.")
+        m2.metric("Within 2× of the real price", f"{run.within_2x:.0%}", "of the cards",
+                  delta_color="off", delta_arrow="off")
+        m3.metric("Typical error", f"{run.median_abs_eur:.2f} €", "median, in euros",
+                  delta_color="off", delta_arrow="off")
+        m4.metric("Model", run.model_version, f"{run.cards_used:,} cards · {run.trained_at:%d %b %Y}",
+                  delta_color="off", delta_arrow="off")
+
+        # ② Real vs expected price
+        preds = db.predictions(run.model_version)
+        st.altair_chart(actual_vs_predicted(preds), width="stretch")
+        counts = preds.valuation.value_counts()
+        st.caption(
+            f"Each dot is a card. On the solid line the real price is exactly what the model expects; "
+            f"between the dashed lines (half to double) it counts as fair: {counts.get('fair', 0):,} cards. "
+            f"Above: {counts.get('overpriced', 0):,} pricier than expected. "
+            f"Below: {counts.get('underpriced', 0):,} cheaper than expected."
+        )
+
+        # ③ The cards the model can't explain
+        st.markdown("##### The surprises: prices that rarity and set don't explain")
+        c_min, c_n = st.columns([3, 1])
+        min_price = c_min.select_slider(
+            "Only cards worth at least (real or expected price)",
+            options=[0.5, 1, 2, 5, 10, 20, 50],
+            value=5,
+            format_func=lambda v: f"{v:g} €",
+            key="ml_min_price",
+            help="Cheap cards make huge ratios for a few cents, so they are left out.",
+        )
+        n = c_n.selectbox("Show", [5, 10, 20], index=1, format_func=lambda v: f"Top {v}", key="ml_n")
+        col_over, col_under = st.columns(2, gap="large")
+        for col, over, title in [(col_over, True, "Pricier than expected"),
+                                 (col_under, False, "Cheaper than expected")]:
+            with col:
+                st.markdown(f"###### {title}")
+                rows = db.surprises(run.model_version, min_price, n, over)
+                if rows.empty:
+                    st.info("No cards match this filter.")
+                for rank, (_, card) in enumerate(rows.iterrows(), 1):
+                    surprise_row(rank, card)
+        st.caption(
+            "These aren't buying tips: the model can't see the artwork or the story of a card, so a "
+            "special promo or an alternate-art version looks like any other card to it. Left out: prices "
+            "flagged as outliers in gold. Some cards share a Cardmarket product in TCGdex, so their euro "
+            "price may belong to another card."
+        )

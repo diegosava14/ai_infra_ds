@@ -1,7 +1,9 @@
-"""Read-only access to the gold layer.
+"""Read-only access to the gold layer and to the price model's output.
 
-The dashboard reads ONLY from gold (medallion architecture: gold is the layer
-shaped for the dashboard). Every query lives here, so app.py only draws.
+The dashboard reads the data from gold (medallion architecture: gold is the layer
+shaped for the dashboard) and the model's results from the ml schema, which the
+model container writes from gold. It never reads bronze or silver. Every query
+lives here, so app.py only draws.
 """
 
 import os
@@ -218,3 +220,80 @@ def pokedex() -> pd.DataFrame:
         """,
         GEN4 * 3,
     )
+
+
+# --------------------------------------------------------------------------- #
+# Price model (ml.model_runs + ml.predictions, written by the model container)
+# --------------------------------------------------------------------------- #
+def latest_model_run() -> pd.Series | None:
+    """The most recent model run (one row per model_version), or None if the model never ran."""
+    if not (table_exists("ml.model_runs") and table_exists("ml.predictions")):
+        return None
+    df = query(
+        """
+        SELECT model_version, trained_at, price_date, price_window_days, cards_used,
+               cards_trained, r2_log::float8 AS r2_log, median_abs_eur::float8 AS median_abs_eur,
+               within_2x::float8 AS within_2x, baseline_r2_log::float8 AS baseline_r2_log
+        FROM ml.model_runs
+        ORDER BY trained_at DESC
+        LIMIT 1
+        """
+    )
+    return None if df.empty else df.iloc[0]
+
+
+def predictions(version: str) -> pd.DataFrame:
+    """Every card the model priced, with what it is (from gold.cards): one row per card."""
+    return query(
+        """
+        SELECT p.card_id, c.name, c.set_name, c.rarity, c.image_url,
+               p.actual_eur::float8 AS actual_eur, p.predicted_eur::float8 AS predicted_eur,
+               p.ratio::float8 AS ratio, p.valuation, p.is_outlier
+        FROM ml.predictions AS p
+        JOIN gold.cards AS c USING (card_id)
+        WHERE p.model_version = %s
+        """,
+        (version,),
+    )
+
+
+def surprises(version: str, min_price: float, n: int, over: bool) -> pd.DataFrame:
+    """Cards whose price the model explains worst: most over (or under) their predicted price.
+
+    Leaves out prices gold flags as odd sales (is_outlier) and cheap cards, where a few cents
+    make a huge ratio: either the real or the predicted price must reach min_price.
+    """
+    order = "DESC" if over else "ASC"  # fixed text, never user input
+    return query(
+        f"""
+        SELECT p.card_id, c.name, c.set_name, c.rarity, c.image_url,
+               p.actual_eur::float8 AS actual_eur, p.predicted_eur::float8 AS predicted_eur,
+               p.ratio::float8 AS ratio
+        FROM ml.predictions AS p
+        JOIN gold.cards AS c USING (card_id)
+        WHERE p.model_version = %s
+          AND NOT p.is_outlier
+          AND p.valuation = %s
+          AND greatest(p.actual_eur, p.predicted_eur) >= %s
+        ORDER BY p.ratio {order}, p.card_id
+        LIMIT %s
+        """,
+        (version, "overpriced" if over else "underpriced", min_price, n),
+    )
+
+
+def card_prediction(card_id: str) -> pd.Series | None:
+    """The latest model's prediction for one card, or None (no model yet, or a card without price)."""
+    run = latest_model_run()
+    if run is None:
+        return None
+    df = query(
+        """
+        SELECT predicted_eur::float8 AS predicted_eur, actual_eur::float8 AS actual_eur,
+               ratio::float8 AS ratio, valuation
+        FROM ml.predictions
+        WHERE model_version = %s AND card_id = %s
+        """,
+        (run.model_version, card_id),
+    )
+    return None if df.empty else df.iloc[0]
