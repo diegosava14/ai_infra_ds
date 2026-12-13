@@ -134,3 +134,42 @@ def test_too_many_rejected_cards_stop_the_stage_and_leave_silver_untouched(conn,
 
     assert card_ids(conn) == ["good"]
     assert issues(conn) == []
+
+
+def test_rarity_none_is_missing_also_in_cards_loaded_before(conn, settings):
+    insert_bronze_card(conn, DAY1, 448, make_card("a-1", rarity="None"))
+    insert_bronze_card(conn, DAY1, 448, make_card("a-2", rarity="Rare"))
+    silver.run(settings, DAY1)
+    assert conn.execute("SELECT rarity FROM silver.cards ORDER BY card_id").fetchall() == [(None,), ("Rare",)]
+
+    conn.execute("UPDATE silver.cards SET rarity = 'None' WHERE card_id = 'a-1'")  # as the first version left it
+    insert_bronze_card(conn, DAY2, 448, make_card("a-1", rarity="None"))
+    silver.run(settings, DAY2)
+
+    assert conn.execute("SELECT rarity FROM silver.cards ORDER BY card_id").fetchall() == [(None,), ("Rare",)]
+    assert issues(conn) == []
+
+
+def cardmarket_id(conn):
+    return conn.execute("SELECT cardmarket_id FROM silver.cards").fetchone()[0]
+
+
+def test_cardmarket_id_follows_the_latest_day_that_has_one(conn, settings):
+    insert_bronze_card(conn, DAY1, 448, make_card("a-1", pricing=cm(idProduct=111)))
+    insert_bronze_card(conn, DAY2, 448, make_card("a-1", pricing=cm(idProduct=222)))
+    insert_bronze_card(conn, "2026-12-10", 448, make_card("a-1"))
+
+    silver.run(settings, DAY2)
+    assert cardmarket_id(conn) == 222
+
+    silver.run(settings, DAY1)  # reprocessing an older day does not bring the old id back
+    assert cardmarket_id(conn) == 222
+
+
+def test_bad_cardmarket_id_becomes_null(conn, settings):
+    insert_bronze_card(conn, DAY2, 448, make_card("a-1", pricing=cm(idProduct="x")))
+
+    silver.run(settings, DAY2)
+
+    assert cardmarket_id(conn) is None
+    assert issues(conn) == [("a-1", "cardmarket.idProduct", "x", NULLED)]
