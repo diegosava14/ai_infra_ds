@@ -22,7 +22,7 @@ icon = Image.open(src).convert("RGBA")
 icon.save(static / "favicon.png")
 icon.save(static / "favicon.ico", sizes=[(16, 16), (32, 32), (48, 48), (64, 64)])
 # Apple fills transparent pixels with black, so the touch icon gets the dashboard's background
-touch = Image.new("RGBA", icon.size, "#f7f5ef")
+touch = Image.new("RGBA", icon.size, "#f6f4ef")
 touch.alpha_composite(icon)
 touch.convert("RGB").resize((180, 180), Image.LANCZOS).save(static / "apple-touch-icon.png")
 
