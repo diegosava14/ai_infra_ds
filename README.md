@@ -9,7 +9,7 @@ It pulls card data and prices from the [TCGdex API](https://tcgdex.dev), adds Po
 | Stage | What it does |
 |---|---|
 | **Bronze** | Extracts raw card data from the API, saves it as JSON files and loads it unchanged into Postgres |
-| **Silver** | Turns the raw JSON into clean tables joined by ids: Pokémon, sets, cards, card ↔ Pokémon, prices per day |
+| **Silver** | Turns the raw JSON into clean tables joined by ids: Pokémon, sets, cards, card ↔ Pokémon, prices per day, plus every quality issue found |
 | **Gold** | Three general-purpose materialized views that the dashboard and the model read: cards, price evolution, value per Pokémon |
 | **Viz** | Streamlit dashboard *Sinnoh Card Market* at http://localhost:8501, which reads gold and the model's output: Pokédex of value, card explorer, stock market, predictions and how it works |
 
@@ -39,8 +39,14 @@ a few points so far; it can be added once the ETL has run daily for a while.
 TCGdex API  ──►  │  bronze: extract ──► data/bronze/<date>/*.json ──► load       │ ──►  db container
 PokéAPI     ──►  │          + Pokédex names (only missing numbers)               │      (PostgreSQL 16)
 (REST, JSON)     │  silver: SQL inside Postgres (bronze tables ──► silver)       │      schemas: bronze,
-                 │  gold:   materialized views (silver ──► gold)                 │      silver, gold
+                 │  gold:   materialized views (silver ──► gold)                 │      silver, gold, ml
                  └───────────────────────────────────────────────────────────────┘
+                                                 │
+                                                 ▼
+                 model container: gold + bronze game data ──► ml.model_runs, ml.predictions
+                                                 │
+                                                 ▼
+                 viz container: reads gold and ml ──► dashboard at http://localhost:8501
 ```
 
 The pipeline runs as four Docker Compose services. The `etl` service is a Python 3.12 image
@@ -91,11 +97,23 @@ After changing dependencies, rebuild the image with `docker compose build`.
 
 ### Quick start
 
-From the repository root, **one command** runs the whole pipeline and opens the dashboard:
+Clone the repository at the delivered version:
+
+```bash
+git clone https://github.com/diegosava14/ai_infra_ds.git
+cd ai_infra_ds
+git checkout v1.0
+```
+
+From the repository root, **one command** runs the whole pipeline and opens the dashboard. No
+configuration is needed, since every setting has a default (see [Configuration](#configuration)):
 
 ```bash
 docker compose up -d --build   # db -> etl (bronze, silver, gold) -> model -> viz
 ```
+
+The data is not in the repository: the first run downloads it from the APIs into `data/bronze/`,
+so prices are those of the day you run it and the counts will differ slightly from ours.
 
 Then open http://localhost:8501. Compose starts the services in order: Postgres first, then the
 ETL once Postgres is healthy, then the price model once the ETL **has finished successfully**, and
@@ -127,7 +145,7 @@ docker compose run --rm etl --stages silver,gold          # rebuild from what br
 ### Stopping
 
 ```bash
-docker compose stop      # stop the database (data kept)
+docker compose stop      # stop every service (data kept)
 docker compose down      # remove containers (data kept in the pgdata volume)
 docker compose down -v   # remove everything, including the database ⚠️
 ```
@@ -335,7 +353,7 @@ only draws.
 | Tab | Source | What it shows |
 |---|---|---|
 | Pokédex of value | `gold.pokemon_value`, `gold.cards`, `gold.price_evolution` | which Pokémon are worth the most: a grid of all 107 Gen 4 Pokémon, each with its typical (median) or top price and a thumbnail of the matching card, coloured by value tier; *See cards* opens it in the card explorer |
-| Card explorer | `gold.cards` | search a Gen 4 Pokémon, list its cards (most expensive first), click one to see the card image, its prices in EUR and USD and its details |
+| Card explorer | `gold.cards`, `gold.price_evolution`, `ml.predictions` | search a Gen 4 Pokémon, list its cards (most expensive first), click one to see the card image, its prices in EUR and USD and its details |
 | Pokémon stock market | `gold.price_evolution` | top risers and fallers of the latest snapshot: today's Cardmarket price against its 30- or 7-day average, with how many cards rose or fell and the median change |
 | Predictions | `ml.predictions`, `ml.model_runs`, `gold.cards` | what makes a card expensive: how much the price model explains (R² vs rarity alone, share within 2×, typical error), real vs expected price for every card, and the cards whose price rarity and set don't explain. The card explorer also shows the model's expected price |
 | How it works | `gold.cards`, `gold.pokemon_value`, `gold.price_evolution` | the pipeline behind the dashboard for the presentation: one box per stage (sources → bronze → silver → gold → price model → dashboard), live counts of what it has built, and why it's built this way |
@@ -410,14 +428,14 @@ WHERE dex_id = 448
 ORDER BY usd DESC NULLS LAST
 LIMIT 5;
 
--- Lucario's cards with their set and today's prices (silver)
+-- Lucario's cards with their set and latest prices (silver)
 SELECT c.name, s.name AS set, pr.market, pr.variant, pr.currency, pr.trend, pr.market_price
 FROM silver.pokemon p
 JOIN silver.card_pokemon cp ON cp.dex_id  = p.dex_id
 JOIN silver.cards c         ON c.card_id  = cp.card_id
 JOIN silver.sets s          ON s.set_id   = c.set_id
 JOIN silver.card_prices pr  ON pr.card_id = c.card_id
-WHERE p.name = 'Lucario' AND pr.price_date = CURRENT_DATE;
+WHERE p.name = 'Lucario' AND pr.price_date = (SELECT max(price_date) FROM silver.card_prices);
 
 -- the 10 most valuable cards by Cardmarket trend (EUR) on the latest day (silver)
 SELECT c.card_id, c.name, pr.trend
