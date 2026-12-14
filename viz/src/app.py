@@ -18,6 +18,7 @@ import psycopg
 import streamlit as st
 
 import db
+from helpers import card_meta, pct_badge, show, tier_edges, tier_of, times_badge
 
 st.set_page_config(
     page_title="Sinnoh Card Market",
@@ -83,22 +84,6 @@ VALUATION = {  # label -> (colour, text shown)
     "fair": ("#9aa0a6", "Fair"),
     "overpriced": ("#cc2a1e", "Pricier than expected"),
 }
-
-
-def show(value) -> str:
-    """A cell for display: '–' when missing (None or NaN; NaN is truthy, so `or` misses it).
-
-    TCGdex also writes the text "None" as the rarity of cards without a rarity symbol
-    (some promos and trainer kits), so that counts as missing too.
-    """
-    missing = value is None or value == "None" or (isinstance(value, float) and pd.isna(value))
-    return "–" if missing else str(value)
-
-
-def card_meta(card) -> str:
-    """'Set · Rarity' under a card's name in the rankings, without the rarity when there is none."""
-    rarity = show(card.rarity)
-    return escape(card.set_name) + (f" · {escape(rarity)}" if rarity != "–" else "")
 
 
 # Material icons (built into Streamlit). The labels are also the values stored in st.session_state["tab"].
@@ -196,10 +181,9 @@ with tab_dex:
     metric, cover_kind = DEX_METRICS[metric_label]
     order = c_sort.radio("Order", ["Pokédex number", "Most valuable first"], horizontal=True)
 
-    # Tiers by quintile: prices are very skewed (most Pokémon have a median under 2 €),
-    # so equal-width bins would paint almost every square the same colour
-    edges = dex[metric].quantile([0.2, 0.4, 0.6, 0.8]).tolist()
-    dex["tier"] = dex[metric].apply(lambda v: sum(v > e for e in edges))
+    # Tiers by quintile (see helpers.tier_edges for why not equal-width bins)
+    edges = tier_edges(dex[metric], len(TIERS))
+    dex["tier"] = dex[metric].apply(tier_of, edges=edges)
 
     # Headline numbers
     top_median = dex.loc[dex.median_eur.idxmax()]
@@ -259,7 +243,8 @@ with tab_explorer:
                        on_click=open_in_explorer, args=(int(row.dex_id),), width="stretch")
     else:
         cards = db.cards_of(dex_id)
-        # numeric dtype, so a missing price shows as an empty cell instead of the text "None"
+        # Numeric columns, so clicking a header sorts by price. Streamlit shows a missing number as a
+        # grey "None" and has no setting to change it; text columns would sort "92 €" above "564 €".
         cards[["price_eur", "price_usd"]] = cards[["price_eur", "price_usd"]].astype(float)
         cards["rarity"] = cards["rarity"].map(show)  # "None" from TCGdex -> "–"
         # list | card image | card details, so everything fits on a laptop screen
@@ -337,19 +322,6 @@ with tab_explorer:
 # --------------------------------------------------------------------------- #
 # Pokémon stock market (gold.price_evolution): which cards are rising or falling?
 # --------------------------------------------------------------------------- #
-UP, DOWN = ("#356b2f", "#e4e8dc"), ("#a3221a", "#f2e0da")  # text, background (palette)
-
-
-def pct_badge(pct: float) -> str:
-    """A coloured ▲/▼ percentage, like a stock ticker."""
-    fg, bg = UP if pct >= 0 else DOWN
-    arrow = "▲" if pct >= 0 else "▼"
-    return (
-        f"<span style='color:{fg};background:{bg};padding:0.15rem 0.5rem;"
-        f"border-radius:0.5rem;font-weight:700;white-space:nowrap'>{arrow} {abs(pct):.1f}%</span>"
-    )
-
-
 def shared_tag(card_id: str) -> str:
     """A small label for cards whose euro price is copied from another card (see db.shared_prices)."""
     twins = db.shared_prices().get(card_id)
@@ -432,21 +404,6 @@ with tab_market:
 # --------------------------------------------------------------------------- #
 # Price model (ml.model_runs, ml.predictions): what makes a card expensive?
 # --------------------------------------------------------------------------- #
-OVER, UNDER = ("#a3221a", "#f2e0da"), ("#356b2f", "#e4e8dc")  # badge text, background
-
-
-def times_badge(ratio: float) -> str:
-    """How many times the real price is over (or under) the predicted one, e.g. ×12.3 or ÷8.1."""
-    fg, bg = OVER if ratio >= 1 else UNDER
-    times = ratio if ratio >= 1 else 1 / ratio
-    times_txt = f"{times:,.0f}" if times >= 10 else f"{times:.1f}"  # ×2,001 but ×3.4
-    text = f"× {times_txt}" if ratio >= 1 else f"÷ {times_txt}"
-    return (
-        f"<span style='color:{fg};background:{bg};padding:0.15rem 0.5rem;"
-        f"border-radius:0.5rem;font-weight:700;white-space:nowrap'>{text}</span>"
-    )
-
-
 def surprise_row(rank: int, card) -> None:
     """One card the model can't explain: thumbnail, card, real vs expected price."""
     with st.container(border=True):
