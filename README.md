@@ -204,8 +204,7 @@ bronze; silver de-duplicates them.
 Silver turns the raw JSON into clean, typed tables. The whole transformation is SQL that runs
 inside Postgres ([`database/silver_transform.sql`](database/silver_transform.sql)); Python only
 starts it. The tables are defined in [`database/silver.sql`](database/silver.sql) and are joined by
-ids, never by name. There is a diagram in [`docs/silver-diagram.html`](docs/silver-diagram.html),
-and the design is in [`docs/superpowers/specs/`](docs/superpowers/specs/).
+ids, never by name.
 
 | Table | Grain | Contents | Refresh |
 |---|---|---|---|
@@ -490,7 +489,6 @@ Each part of the pipeline has its own folder: the SQL of every layer in `databas
 │   │   ├── helpers.py        # display helpers (badges, "–" for missing values, value tiers)
 │   │   └── db.py             # read-only queries on gold (cached 5 min)
 │   └── tests/                # pytest, no database needed
-├── docs/                     # design docs and the silver diagram
 └── data/                     # bronze output (git-ignored)
 ```
 
