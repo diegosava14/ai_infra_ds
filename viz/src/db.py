@@ -2,7 +2,7 @@
 
 The dashboard reads the data from gold (medallion architecture: gold is the layer
 shaped for the dashboard) and the model's results from the ml schema, which the
-model container writes from gold. It never reads bronze or silver. Every query
+model container writes. The dashboard itself never reads bronze or silver. Every query
 lives here, so app.py only draws.
 """
 

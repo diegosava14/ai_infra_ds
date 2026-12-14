@@ -607,8 +607,8 @@ STAGES = [
      "REST APIs", ""),
     ("#a86a3d", "Bronze", "Raw API answers, saved as JSON files and loaded into Postgres unchanged",
      "bronze: 3 tables", "Diego"),
-    ("#8a9097", "Silver", "Clean tables joined by ids: Pokémon, sets, cards and prices per day",
-     "silver: 5 tables", "Iker"),
+    ("#8a9097", "Silver", "Clean tables joined by ids: Pokémon, sets, cards and prices per day, "
+     "plus every quality issue found", "silver: 6 tables", "Iker"),
     ("#c9a227", "Gold", "Three materialized views, shaped for questions and rebuilt on every run",
      "gold: 3 views", "Iker"),
     ("#cc2a1e", "Price model", "Learns what a card should cost from what it is, and scores every card",
