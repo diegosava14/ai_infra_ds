@@ -552,5 +552,10 @@ uv run pytest
 
 ## Next steps
 
-The main next step is scheduling: running the ETL daily would build up the price history, and with
-it a chart of each card's price over time.
+- **Schedule the daily run.** It is started by hand today, and a day the ETL does not run is lost,
+  since the API keeps no history.
+- **Add more generations.** Only `DEX_RANGE` changes (for example `1-493` for Gen 1 to 4).
+- **Chart each card's price** once the ETL has run daily for a few weeks; with three snapshots the
+  lines are still flat.
+- **Improve the price model:** leave cards with a shared Cardmarket price out of training, and
+  predict how prices move, not only what a card should cost.
