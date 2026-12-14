@@ -1,28 +1,30 @@
-# Dashboard theme: the forest palette used in the project's plots
-#   DARK #1f2d1f · GREEN #3e5c3b · SAGE #7c8f6a · BARK #5a3e2b · BEIGE #d9d2c3 · paper #f7f5ef
+# Dashboard theme: the palette of the group's slides (Pokédex red on warm paper)
+#   RED #cc2a1e · INK #1c1c22 · GREY #4a4a52 · MUTED #6b6b73 · LINE #dfded9 · CARD #fdfcf9 · paper #f6f4ef
+#   YELLOW #f2c230 · GOLD #c9a227 · BRONZE #a86a3d · PINK #e3a59d
 
 [theme]
 base = "light"
-primaryColor = "#3e5c3b"              # GREEN: selected row, focus, buttons
-backgroundColor = "#f7f5ef"           # paper
-secondaryBackgroundColor = "#ece7dc"  # a lighter BEIGE: inputs, sidebar, table header
-textColor = "#1f2d1f"                 # DARK
-linkColor = "#5a3e2b"                 # BARK
-borderColor = "#d9d2c3"               # BEIGE
-dataframeBorderColor = "#d9d2c3"
-dataframeHeaderBackgroundColor = "#ece7dc"
+primaryColor = "#cc2a1e"              # RED: selected row, focus, buttons
+backgroundColor = "#f6f4ef"           # paper
+secondaryBackgroundColor = "#e6e3dc"  # a darker paper: inputs, sidebar, table header
+textColor = "#1c1c22"                 # INK
+linkColor = "#cc2a1e"                 # RED
+borderColor = "#dfded9"               # LINE
+dataframeBorderColor = "#dfded9"
+dataframeHeaderBackgroundColor = "#e6e3dc"
 baseRadius = "0.6rem"
+codeTextColor = "#4a4a52"                # GREY: inline code, instead of Streamlit's green
 
 # Notices (st.info / st.warning) in the same palette instead of Streamlit's blue and yellow
-blueColor = "#7c8f6a"                 # SAGE
-blueBackgroundColor = "#e4e8dc"
-blueTextColor = "#3e5c3b"
-yellowColor = "#d9a95b"
-yellowBackgroundColor = "#f3e7cf"
-yellowTextColor = "#5a3e2b"
+blueColor = "#4a4a52"                 # GREY
+blueBackgroundColor = "#e6e3dc"
+blueTextColor = "#1c1c22"
+yellowColor = "#c9a227"               # GOLD
+yellowBackgroundColor = "#fbf1cf"
+yellowTextColor = "#1c1c22"
 
-# Categorical colours for future charts (same order as the notebooks' cluster colours)
-chartCategoricalColors = ["#3e5c3b", "#d9a95b", "#5a3e2b", "#9fb487", "#a8743f", "#1f2d1f", "#7c8f6a"]
+# Categorical colours for future charts (the slides' colours, in this order)
+chartCategoricalColors = ["#cc2a1e", "#f2c230", "#1c1c22", "#a86a3d", "#9aa0a6", "#e3a59d", "#4a4a52"]
 
 [client]
 # Hide Streamlit's developer menu and "Deploy" button: the dashboard is a finished app, not a dev tool

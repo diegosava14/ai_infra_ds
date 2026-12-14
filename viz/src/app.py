@@ -63,7 +63,7 @@ parts = [
     f"price model {run.model_version}, trained {run.trained_at:%-d %b}" if run is not None else "price model not run yet",
 ]
 st.markdown(
-    "<div style='font-size:0.85rem;color:#3e5c3b;margin-top:-0.6rem;margin-bottom:0.4rem'>"
+    "<div style='font-size:0.85rem;color:#4a4a52;margin-top:-0.6rem;margin-bottom:0.4rem'>"
     + " &nbsp;|&nbsp; ".join(parts) + "</div>",
     unsafe_allow_html=True,
 )
@@ -76,12 +76,12 @@ with st.sidebar:
         st.rerun()
 
 # Price model labels, used in the card explorer and the Predictions tab.
-# One colour per label, from the palette and checked for colour blindness: green and ochre
-# differ in lightness too, and "fair" is a neutral beige so the surprises stand out.
+# One colour per label, from the slides' palette plus one green for the cheaper side;
+# "fair" is a neutral grey so the surprises stand out.
 VALUATION = {  # label -> (colour, text shown)
     "underpriced": ("#356b2f", "Cheaper than expected"),
-    "fair": ("#c9c2b1", "Fair"),
-    "overpriced": ("#c27a18", "Pricier than expected"),
+    "fair": ("#9aa0a6", "Fair"),
+    "overpriced": ("#cc2a1e", "Pricier than expected"),
 }
 
 
@@ -114,9 +114,9 @@ tab_dex, tab_explorer, tab_market, tab_ml, tab_how = st.tabs(
 # --------------------------------------------------------------------------- #
 # Pokédex of value (gold.pokemon_value): which Pokémon are worth the most?
 # --------------------------------------------------------------------------- #
-# 5 value tiers from cheap to valuable, from the palette (background, text)
-TIERS = [("#ece7dc", "#1f2d1f"), ("#dfe3d3", "#1f2d1f"), ("#c5d0b4", "#1f2d1f"),
-         ("#7c8f6a", "#f7f5ef"), ("#3e5c3b", "#f7f5ef")]
+# 5 value tiers from cheap to valuable, light grey to Pokédex red (background, text)
+TIERS = [("#e6e3dc", "#1c1c22"), ("#f0d2cc", "#1c1c22"), ("#e3a59d", "#1c1c22"),
+         ("#cc2a1e", "#f6f4ef"), ("#8f1d15", "#f6f4ef")]
 # view label -> (value column, cover prefix): each view shows the card that matches its number
 DEX_METRICS = {
     "Typical card (median €)": ("median_eur", "typical"),
@@ -142,10 +142,10 @@ def dex_tile(row, tier: int, metric: str, cover_kind: str) -> None:
         cover = (f'<img class="dex-cover" src="{image.replace("/high.png", "/low.webp")}" '
                  f'alt="{escape(card_name)}" title="{escape(card_name)}" '
                  'style="width:100%;aspect-ratio:63/88;object-fit:cover;border-radius:0.45rem;'
-                 'box-shadow:0 2px 6px rgba(31,45,31,0.25)">')
+                 'box-shadow:0 2px 6px rgba(28,28,34,0.25)">')
     else:  # no card of this Pokémon has an image: keep the square the same size
         cover = ('<div style="width:100%;aspect-ratio:63/88;border-radius:0.45rem;'
-                 'border:1px dashed #7c8f6a;display:flex;align-items:center;justify-content:center;'
+                 'border:1px dashed #e3a59d;display:flex;align-items:center;justify-content:center;'
                  'font-size:0.75rem;opacity:0.7">no image</div>')
     main = row[metric]
     other = row.max_eur if metric == "median_eur" else row.median_eur
@@ -165,7 +165,7 @@ def dex_tile(row, tier: int, metric: str, cover_kind: str) -> None:
     st.markdown(
         f"""
         <div class="dex-tile" style="background:{bg};color:{fg};border-radius:0.8rem;padding:0.55rem;
-                    border:1px solid #d9d2c3;text-align:center">
+                    border:1px solid #dfded9;text-align:center">
           {cover}
           <div style="font-size:0.72rem;opacity:0.75;margin-top:0.35rem">#{row.dex_id}</div>
           <div style="font-weight:700;line-height:1.15">{escape(row.pokemon)}</div>
@@ -216,7 +216,7 @@ with tab_dex:
     bounds = [dex[metric].min(), *edges, dex[metric].max()]
     legend = "".join(
         f"<span style='background:{bg};color:{fg};padding:0.15rem 0.55rem;border-radius:0.4rem;"
-        f"margin-right:0.35rem;font-size:0.8rem;border:1px solid #d9d2c3'>"
+        f"margin-right:0.35rem;font-size:0.8rem;border:1px solid #dfded9'>"
         f"{bounds[i]:,.2f}–{bounds[i + 1]:,.2f} €</span>"
         for i, (bg, fg) in enumerate(TIERS)
     )
@@ -337,7 +337,7 @@ with tab_explorer:
 # --------------------------------------------------------------------------- #
 # Pokémon stock market (gold.price_evolution): which cards are rising or falling?
 # --------------------------------------------------------------------------- #
-UP, DOWN = ("#3e5c3b", "#e4e8dc"), ("#a8743f", "#f6ead6")  # text, background (palette)
+UP, DOWN = ("#356b2f", "#e4e8dc"), ("#a3221a", "#f2e0da")  # text, background (palette)
 
 
 def pct_badge(pct: float) -> str:
@@ -357,7 +357,7 @@ def shared_tag(card_id: str) -> str:
         return ""
     return (
         f"<br><span title='Same Cardmarket price as: {escape(twins)}' style='font-size:0.72rem;"
-        "color:#5a3e2b;background:#ece7dc;border:1px dashed #a8743f;padding:0.05rem 0.4rem;"
+        "color:#4a4a52;background:#e6e3dc;border:1px dashed #e3a59d;padding:0.05rem 0.4rem;"
         "border-radius:0.4rem;white-space:nowrap'>price shared with another card</span>"
     )
 
@@ -432,7 +432,7 @@ with tab_market:
 # --------------------------------------------------------------------------- #
 # Price model (ml.model_runs, ml.predictions): what makes a card expensive?
 # --------------------------------------------------------------------------- #
-OVER, UNDER = ("#8a5410", "#f6ead6"), ("#356b2f", "#e4e8dc")  # badge text, background
+OVER, UNDER = ("#a3221a", "#f2e0da"), ("#356b2f", "#e4e8dc")  # badge text, background
 
 
 def times_badge(ratio: float) -> str:
@@ -455,7 +455,7 @@ def surprise_row(rank: int, card) -> None:
             img.image(card.image_url.replace("/high.png", "/low.webp"), width="stretch")
         else:  # keep the row's shape when TCGdex has no image
             img.markdown(
-                "<div style='aspect-ratio:63/88;border:1px dashed #7c8f6a;border-radius:0.3rem;"
+                "<div style='aspect-ratio:63/88;border:1px dashed #e3a59d;border-radius:0.3rem;"
                 "display:flex;align-items:center;justify-content:center;font-size:0.65rem;opacity:0.7;"
                 "text-align:center'>no image</div>",
                 unsafe_allow_html=True,
@@ -488,7 +488,7 @@ def actual_vs_predicted(df: pd.DataFrame) -> alt.LayerChart:
     axis = dict(values=ticks, format="~g")
     lines = (
         alt.Chart(guides)
-        .mark_line(strokeWidth=1.5, color="#7c8f6a")
+        .mark_line(strokeWidth=1.5, color="#6b6b73")
         .encode(
             x=alt.X("x:Q", scale=scale),
             y=alt.Y("y:Q", scale=scale),
@@ -499,7 +499,7 @@ def actual_vs_predicted(df: pd.DataFrame) -> alt.LayerChart:
     order = list(VALUATION)
     points = (
         alt.Chart(df.assign(label=df.valuation.map(lambda v: VALUATION[v][1])))
-        .mark_circle(size=46, opacity=0.8, stroke="#f7f5ef", strokeWidth=1)
+        .mark_circle(size=46, opacity=0.8, stroke="#f6f4ef", strokeWidth=1)
         .encode(
             x=alt.X("predicted_eur:Q", scale=scale, axis=alt.Axis(**axis), title="Price the model expects (€, log scale)"),
             y=alt.Y("actual_eur:Q", scale=scale, axis=alt.Axis(**axis), title="Real price (€, log scale)"),
@@ -524,8 +524,8 @@ def actual_vs_predicted(df: pd.DataFrame) -> alt.LayerChart:
     return (
         alt.layer(lines, points)
         .properties(height=520)
-        .configure_axis(grid=True, gridColor="#ece7dc", domainColor="#d9d2c3", tickColor="#d9d2c3",
-                        labelColor="#1f2d1f", titleColor="#1f2d1f")
+        .configure_axis(grid=True, gridColor="#e6e3dc", domainColor="#dfded9", tickColor="#dfded9",
+                        labelColor="#1c1c22", titleColor="#1c1c22")
         .configure_view(stroke=None)
     )
 
@@ -603,17 +603,17 @@ with tab_ml:
 # --------------------------------------------------------------------------- #
 # One box per stage, left to right: (colour of the top edge, name, what it does, where it lives, who)
 STAGES = [
-    ("#7c8f6a", "Sources", "Card data and daily prices from TCGdex, Pokémon names from PokéAPI",
+    ("#9aa0a6", "Sources", "Card data and daily prices from TCGdex, Pokémon names from PokéAPI",
      "REST APIs", ""),
-    ("#a8743f", "Bronze", "Raw API answers, saved as JSON files and loaded into Postgres unchanged",
+    ("#a86a3d", "Bronze", "Raw API answers, saved as JSON files and loaded into Postgres unchanged",
      "bronze: 3 tables", "Diego"),
-    ("#a3a69c", "Silver", "Clean tables joined by ids: Pokémon, sets, cards and prices per day",
+    ("#8a9097", "Silver", "Clean tables joined by ids: Pokémon, sets, cards and prices per day",
      "silver: 5 tables", "Iker"),
-    ("#d9a95b", "Gold", "Three materialized views, shaped for questions and rebuilt on every run",
+    ("#c9a227", "Gold", "Three materialized views, shaped for questions and rebuilt on every run",
      "gold: 3 views", "Iker"),
-    ("#3e5c3b", "Price model", "Learns what a card should cost from what it is, and scores every card",
+    ("#cc2a1e", "Price model", "Learns what a card should cost from what it is, and scores every card",
      "ml: 2 tables", "Boris"),
-    ("#1f2d1f", "Dashboard", "This app: reads gold and the model's output, never bronze or silver",
+    ("#1c1c22", "Dashboard", "This app: reads gold and the model's output, never bronze or silver",
      "Streamlit", "Mauro"),
 ]
 
@@ -623,11 +623,11 @@ def stage_box(colour: str, name: str, what: str, where: str, who: str) -> str:
     who_html = f"<div style='margin-top:auto;font-size:0.72rem;opacity:0.65'>by {who}</div>" if who else ""
     return (
         f"<div style='flex:1 1 0;min-width:0;display:flex;flex-direction:column;gap:0.35rem;"
-        f"background:#fbfaf6;border:1px solid #d9d2c3;border-top:5px solid {colour};"
+        f"background:#fdfcf9;border:1px solid #dfded9;border-top:5px solid {colour};"
         f"border-radius:0.7rem;padding:0.8rem 0.75rem'>"
         f"<div style='font-weight:700;font-size:1.02rem'>{name}</div>"
         f"<div style='font-size:0.82rem;line-height:1.35'>{what}</div>"
-        f"<code style='font-size:0.7rem;background:#ece7dc;padding:0.1rem 0.3rem;border-radius:0.3rem;"
+        f"<code style='font-size:0.7rem;background:#e6e3dc;padding:0.1rem 0.3rem;border-radius:0.3rem;"
         f"align-self:flex-start'>{where}</code>"
         f"{who_html}</div>"
     )
@@ -640,7 +640,7 @@ with tab_how:
         "before it. One command, `docker compose up`, starts the database and runs every step in order."
     )
 
-    arrow = "<div style='align-self:center;color:#7c8f6a;font-size:1.3rem;flex:0 0 auto'>→</div>"
+    arrow = "<div style='align-self:center;color:#6b6b73;font-size:1.3rem;flex:0 0 auto'>→</div>"
     st.markdown(
         "<div style='display:flex;align-items:stretch;gap:0.45rem;margin:0.6rem 0 1.2rem'>"
         + arrow.join(stage_box(*s) for s in STAGES) + "</div>",
