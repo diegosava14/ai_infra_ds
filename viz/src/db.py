@@ -314,37 +314,24 @@ def card_prediction(card_id: str) -> pd.Series | None:
 # --------------------------------------------------------------------------- #
 # Prices shared between cards (a TCGdex data issue)
 # --------------------------------------------------------------------------- #
-SHARED_MIN_EUR = 0.25  # below this, prices sit on Cardmarket's floor and coincide by chance
-
-
 def shared_prices() -> dict[str, str]:
     """Cards whose Cardmarket price is really another card's: {card_id: 'the other card(s)'}.
 
     TCGdex sometimes links different cards to the same Cardmarket product, so they get the
-    same euro price. gold doesn't keep the product id, but the copy is easy to spot: on the
-    latest day the cards have exactly the same five Cardmarket figures (trend, low, 1-, 7- and
-    30-day averages). Checked against the product ids in bronze on 2026-12-13: from 0.25 € up
-    it finds all 109 cards that share a product, and no other card.
+    same euro price. gold flags them (is_shared_price, on the latest price) and keeps the
+    product id (cardmarket_id), so the other cards are the ones with the same product.
     """
     df = query(
         """
-        WITH latest AS (
-            SELECT pe.card_id, c.name, c.set_name,
-                   pe.price_eur, pe.low_eur, pe.avg1_eur, pe.avg7_eur, pe.avg30_eur
-            FROM gold.price_evolution AS pe
-            JOIN gold.cards AS c USING (card_id)
-            WHERE pe.price_date = (SELECT max(price_date) FROM gold.price_evolution)
-              AND pe.price_eur >= %s
-        )
         SELECT a.card_id, string_agg(b.name || ' (' || b.set_name || ')', ', ' ORDER BY b.card_id) AS twins
-        FROM latest AS a
-        JOIN latest AS b
-          ON b.card_id <> a.card_id
-         AND (b.price_eur, b.low_eur, b.avg1_eur, b.avg7_eur, b.avg30_eur)
-           = (a.price_eur, a.low_eur, a.avg1_eur, a.avg7_eur, a.avg30_eur)
+        FROM gold.cards AS a
+        JOIN gold.cards AS b
+          ON b.cardmarket_id = a.cardmarket_id
+         AND b.card_id <> a.card_id
+         AND b.is_shared_price
+        WHERE a.is_shared_price
         GROUP BY a.card_id
-        """,
-        (SHARED_MIN_EUR,),
+        """
     )
     return dict(zip(df.card_id, df.twins))
 

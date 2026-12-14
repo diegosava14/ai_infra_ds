@@ -309,18 +309,16 @@ queries are in [`viz/src/db.py`](viz/src/db.py); [`viz/src/app.py`](viz/src/app.
   editions. If the model hasn't run yet, the tab says how to run it instead of failing.
 - **Prices shared between cards:** TCGdex links some different cards to the same Cardmarket product,
   so they get the same euro price (e.g. Garchomp and Garchomp & Giratina GX from Unified Minds). gold
-  doesn't keep the product id, so viz spots them from gold alone: same five Cardmarket figures (trend,
-  low, 1-, 7- and 30-day averages) on the latest day, from 0.25 € up (below that, cent prices
-  coincide by chance). Checked against the product ids in bronze: it finds all 109 such cards and no
-  other. They are labelled *price shared with another card* in the stock market, the Predictions
-  surprises and the card explorer, not hidden. The real fix belongs in silver.
+  flags them with `is_shared_price` and keeps the product id (`cardmarket_id`), so viz names the other
+  card(s) behind each shared price. They are labelled *price shared with another card* in the stock
+  market, the Predictions surprises and the card explorer, not hidden.
 - **Stock market:** it compares with Cardmarket's own averages (`pct_vs_avg30`, `pct_vs_avg7`), which
   come with every snapshot, so it works from the first run. Cards flagged `is_outlier` and cards
   below a minimum price (1 € by default) are left out, as a few cents look like a huge % on cheap cards.
 - **Images** are loaded by the browser straight from TCGdex (`image_url` in gold); about 4% of
   cards have none and show a notice instead.
 - **Cache:** query results are kept for 5 minutes; *Refresh data* in the sidebar clears them.
-- **Theme:** colours are set in [`viz/.streamlit/config.toml`](viz/.streamlit/config.toml) (forest palette, also used for charts).
+- **Theme:** colours are set in [`viz/.streamlit/config.toml`](viz/.streamlit/config.toml) (the slides' palette: Pokédex red, ink and paper, also used for charts).
 
 For development without rebuilding the image (with the db container up):
 
