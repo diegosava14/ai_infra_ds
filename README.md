@@ -82,7 +82,9 @@ the history builds up from those.
 
 ### Requirements
 
-You need Docker Desktop (or another Docker engine with Compose v2). For local development,
+You need Docker Desktop (or another Docker engine with Compose v2) and an internet connection, since
+the ETL calls the APIs. Ports 5432 (Postgres) and 8501 (dashboard) must be free on your machine; if
+you already run a local Postgres, stop it first. For local development,
 [uv](https://docs.astral.sh/uv/) is also useful, though optional.
 
 The ETL's dependencies live in `etl/pyproject.toml` and are locked in `etl/uv.lock`:
@@ -105,15 +107,12 @@ cd ai_infra_ds
 git checkout v1.0
 ```
 
-From the repository root, **one command** runs the whole pipeline and opens the dashboard. No
+From the repository root, **one command** runs the whole pipeline and starts the dashboard. No
 configuration is needed, since every setting has a default (see [Configuration](#configuration)):
 
 ```bash
 docker compose up -d --build   # db -> etl (bronze, silver, gold) -> model -> viz
 ```
-
-The data is not in the repository: the first run downloads it from the APIs into `data/bronze/`,
-so prices are those of the day you run it and the counts will differ slightly from ours.
 
 Then open http://localhost:8501. Compose starts the services in order: Postgres first, then the
 ETL once Postgres is healthy, then the price model once the ETL **has finished successfully**, and
@@ -123,8 +122,10 @@ after it are not started, and `docker compose logs etl` or `docker compose logs 
 A full Gen 4 run takes about 2 minutes (~2,200 cards, ~2,300 HTTP requests). Running it again on
 the same day only takes seconds, because Pokémon already extracted today are skipped.
 
-Prices are a daily snapshot, not live: the dashboard shows the latest day the ETL ran, so running
-it once a day builds up the price history.
+The data is not in the repository: the first run downloads it from the APIs into `data/bronze/`.
+Prices are a daily snapshot, not live, so yours will be those of the day you run it and the counts
+will differ slightly from ours. The dashboard shows the latest day the ETL ran, and running it once
+a day builds up the price history.
 
 ### Other ways to run it
 
